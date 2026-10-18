@@ -1,0 +1,88 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build Standalone Android APK (Capacitor)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Set up Java 21 (Required by Capacitor Android Gradle Plugin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install project dependencies
+        run: npm install
+
+      - name: Build web production bundle (dist)
+        run: npm run build
+
+      - name: Install and initialize Capacitor Android wrapper
+        run: |
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
+            npx cap init "CartScout" "com.cartscout.groceryoptimizer" --web-dir dist
+          fi
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Build standalone debug APK with Gradle
+        working-directory: ./android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Rename and stage APK for distribution
+        run: |
+          mkdir -p artifacts
+          cp android/app/build/outputs/apk/debug/app-debug.apk artifacts/CartScout-android.apk
+          ls -lh artifacts/CartScout-android.apk
+
+      - name: Upload Android APK as GitHub Actions Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CartScout-Android-APK
+          path: artifacts/CartScout-android.apk
+          if-no-files-found: error
+
+      - name: Publish APK to GitHub Releases
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: CartScout Android APK Build #${{ github.run_number }}
+          body: |
+            Automated standalone Android APK build for **CartScout — Grocery Price Optimizer** compiled from commit `${{ github.sha }}`.
+
+            ### Installation Instructions
+            1. Download `CartScout-android.apk` below onto your Android device.
+            2. Open the downloaded file and allow installation from your browser/file manager if prompted.
+          files: artifacts/CartScout-android.apk
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
