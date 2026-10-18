@@ -33,6 +33,7 @@ import {
   STORE_METADATA,
   StoreId,
   GroceryCatalogItem,
+  ZipRegion,
   resolveZipRegion,
 } from './data/groceryData';
 import ChatbotDrawer from './components/ChatbotDrawer';
@@ -211,8 +212,124 @@ export default function App() {
     }
   }, [zipCode]);
 
-  // Resolve current ZIP region metadata & store branches
-  const currentRegion = useMemo(() => resolveZipRegion(zipCode), [zipCode]);
+  // Store custom/live-resolved ZIP regions (persisted in localStorage)
+  const [customRegions, setCustomRegions] = useState<Record<string, ZipRegion>>(() => {
+    try {
+      localStorage.removeItem('cartscout_verified_zip_regions_v1');
+      localStorage.removeItem('cartscout_verified_zip_regions_v5');
+      const saved = localStorage.getItem('cartscout_verified_zip_regions_v6');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [isLookingUpStores, setIsLookingUpStores] = useState<boolean>(false);
+  const [isEditingAddresses, setIsEditingAddresses] = useState<boolean>(false);
+  const [addressDraft, setAddressDraft] = useState<{
+    food_city_name: string;
+    food_city_addr: string;
+    food_city_dist: string;
+    food_lion_name: string;
+    food_lion_addr: string;
+    food_lion_dist: string;
+    walmart_name: string;
+    walmart_addr: string;
+    walmart_dist: string;
+  }>({
+    food_city_name: '',
+    food_city_addr: '',
+    food_city_dist: '1.5',
+    food_lion_name: '',
+    food_lion_addr: '',
+    food_lion_dist: '1.5',
+    walmart_name: '',
+    walmart_addr: '',
+    walmart_dist: '2.0',
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cartscout_verified_zip_regions_v6', JSON.stringify(customRegions));
+    } catch {
+      // ignore storage errors
+    }
+  }, [customRegions]);
+
+  // Resolve current ZIP region metadata & store branches (prioritizes user/live-verified regions, then preset verified hubs)
+  const currentRegion = useMemo(() => {
+    if (customRegions[zipCode]) {
+      return customRegions[zipCode];
+    }
+    return resolveZipRegion(zipCode);
+  }, [zipCode, customRegions]);
+
+  // Automatically resolve exact real-world store addresses via Google Search grounding when a non-preset 5-digit ZIP is entered
+  useEffect(() => {
+    if (
+      zipCode.length === 5 &&
+      !PRESET_ZIP_REGIONS[zipCode] &&
+      !customRegions[zipCode] &&
+      zipCode !== '37660' &&
+      zipCode !== '24011'
+    ) {
+      let cancelled = false;
+      setIsLookingUpStores(true);
+      fetch('/api/lookup-stores-by-zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ zipCode }),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (cancelled || !data || !data.foodCity || !data.foodLion || !data.walmart) return;
+          const baseFallback = resolveZipRegion(zipCode);
+          const resolvedState = (data.state || baseFallback.state || '').toUpperCase();
+          const effectiveTaxRate =
+            resolvedState === 'VA' ? 0.01 : baseFallback.branches.food_city.taxRate;
+          const resolved: ZipRegion = {
+            ...baseFallback,
+            zip: zipCode,
+            city: data.city || baseFallback.city,
+            state: data.state || baseFallback.state,
+            regionLabel: data.regionLabel || `${data.city || 'Local'}, ${data.state || ''}`,
+            branches: {
+              food_city: {
+                ...baseFallback.branches.food_city,
+                taxRate: effectiveTaxRate,
+                storeName: data.foodCity.storeName || baseFallback.branches.food_city.storeName,
+                address: data.foodCity.address || baseFallback.branches.food_city.address,
+                distanceMiles: Number(data.foodCity.distanceMiles) || baseFallback.branches.food_city.distanceMiles,
+              },
+              food_lion: {
+                ...baseFallback.branches.food_lion,
+                taxRate: effectiveTaxRate,
+                storeName: data.foodLion.storeName || baseFallback.branches.food_lion.storeName,
+                address: data.foodLion.address || baseFallback.branches.food_lion.address,
+                distanceMiles: Number(data.foodLion.distanceMiles) || baseFallback.branches.food_lion.distanceMiles,
+              },
+              walmart: {
+                ...baseFallback.branches.walmart,
+                taxRate: effectiveTaxRate,
+                storeName: data.walmart.storeName || baseFallback.branches.walmart.storeName,
+                address: data.walmart.address || baseFallback.branches.walmart.address,
+                distanceMiles: Number(data.walmart.distanceMiles) || baseFallback.branches.walmart.distanceMiles,
+              },
+            },
+          };
+          setCustomRegions((prev) => ({ ...prev, [zipCode]: resolved }));
+        })
+        .catch(() => {
+          // fallback already active
+        })
+        .finally(() => {
+          if (!cancelled) setIsLookingUpStores(false);
+        });
+
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [zipCode, customRegions]);
 
   // Helper to compute exact unit price of an item at a given store in the current ZIP code
   const getEffectiveUnitPrice = (item: GroceryCatalogItem, storeId: StoreId): number => {
@@ -1183,7 +1300,9 @@ export default function App() {
                         </span>
                       </div>
                       <h2 className="text-base font-bold text-slate-900 mt-0.5">
-                        {storeSummary.branch.storeName}
+                        {isLookingUpStores
+                          ? `${storeSummary.meta.name} (ZIP ${zipCode})`
+                          : storeSummary.branch.storeName}
                       </h2>
                     </div>
 
@@ -1195,7 +1314,9 @@ export default function App() {
                   </div>
 
                   <p className="text-xs text-slate-500 mt-1">
-                    {storeSummary.branch.address}
+                    {isLookingUpStores
+                      ? `Locating nearest verified ${storeSummary.meta.shortName} address for ZIP ${zipCode}...`
+                      : storeSummary.branch.address}
                   </p>
                 </div>
 
@@ -2118,7 +2239,10 @@ export default function App() {
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-xs text-slate-600">
-                    <span>Local Grocery Sales Tax</span>
+                    <span>
+                      Local Grocery Sales Tax (
+                      {(pricingAnalysis.cheapestSingleStore.branch.taxRate * 100).toFixed(1)}%)
+                    </span>
                     <span className="font-mono tabular-nums">
                       $
                       {strategyMode === 'best_overall'
@@ -2179,26 +2303,298 @@ export default function App() {
 
               {/* Local Store Directory Card for Current ZIP */}
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <h4 className="text-xs font-semibold text-slate-900">
-                  Verified Store Locations Near ZIP {currentRegion.zip}
-                </h4>
-                <div className="divide-y divide-slate-100 text-xs">
-                  {(['food_city', 'food_lion', 'walmart'] as StoreId[]).map((sId) => {
-                    const br = currentRegion.branches[sId];
-                    return (
-                      <div key={sId} className="py-2.5 first:pt-0 last:pb-0">
-                        <div className="flex items-center justify-between font-semibold text-slate-800">
-                          <span>{br.storeName}</span>
-                          <span className="font-mono text-slate-500">
-                            {br.distanceMiles.toFixed(1)} mi
-                          </span>
-                        </div>
-                        <p className="text-slate-500 mt-0.5">{br.address}</p>
-                        <p className="text-slate-600 mt-0.5">{br.tagline}</p>
-                      </div>
-                    );
-                  })}
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-semibold text-slate-900">
+                      Verified Store Locations Near ZIP {currentRegion.zip}
+                    </h4>
+                    {isLookingUpStores && (
+                      <p className="text-[11px] text-emerald-700 flex items-center gap-1 mt-0.5">
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        Verifying nearest addresses via Google Search...
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!isEditingAddresses) {
+                          setAddressDraft({
+                            food_city_name: currentRegion.branches.food_city.storeName,
+                            food_city_addr: currentRegion.branches.food_city.address,
+                            food_city_dist: String(currentRegion.branches.food_city.distanceMiles),
+                            food_lion_name: currentRegion.branches.food_lion.storeName,
+                            food_lion_addr: currentRegion.branches.food_lion.address,
+                            food_lion_dist: String(currentRegion.branches.food_lion.distanceMiles),
+                            walmart_name: currentRegion.branches.walmart.storeName,
+                            walmart_addr: currentRegion.branches.walmart.address,
+                            walmart_dist: String(currentRegion.branches.walmart.distanceMiles),
+                          });
+                        }
+                        setIsEditingAddresses((v) => !v);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-slate-100 rounded-md transition-colors"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      <span>{isEditingAddresses ? 'Cancel' : 'Edit Stores'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isLookingUpStores}
+                      onClick={async () => {
+                        setIsLookingUpStores(true);
+                        try {
+                          const res = await fetch('/api/lookup-stores-by-zip', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ zipCode: currentRegion.zip }),
+                          });
+                          if (res.ok) {
+                            const data = await res.json();
+                            if (data?.foodCity && data?.foodLion && data?.walmart) {
+                              const baseFallback = resolveZipRegion(currentRegion.zip);
+                              const resolvedState = (data.state || baseFallback.state || '').toUpperCase();
+                              const effectiveTaxRate =
+                                resolvedState === 'VA' ? 0.01 : baseFallback.branches.food_city.taxRate;
+                              const resolved: ZipRegion = {
+                                ...baseFallback,
+                                zip: currentRegion.zip,
+                                city: data.city || baseFallback.city,
+                                state: data.state || baseFallback.state,
+                                regionLabel:
+                                  data.regionLabel ||
+                                  `${data.city || baseFallback.city}, ${data.state || baseFallback.state}`,
+                                branches: {
+                                  food_city: {
+                                    ...baseFallback.branches.food_city,
+                                    taxRate: effectiveTaxRate,
+                                    storeName: data.foodCity.storeName,
+                                    address: data.foodCity.address,
+                                    distanceMiles:
+                                      Number(data.foodCity.distanceMiles) || 1.5,
+                                  },
+                                  food_lion: {
+                                    ...baseFallback.branches.food_lion,
+                                    taxRate: effectiveTaxRate,
+                                    storeName: data.foodLion.storeName,
+                                    address: data.foodLion.address,
+                                    distanceMiles:
+                                      Number(data.foodLion.distanceMiles) || 1.5,
+                                  },
+                                  walmart: {
+                                    ...baseFallback.branches.walmart,
+                                    taxRate: effectiveTaxRate,
+                                    storeName: data.walmart.storeName,
+                                    address: data.walmart.address,
+                                    distanceMiles:
+                                      Number(data.walmart.distanceMiles) || 2.0,
+                                  },
+                                },
+                              };
+                              setCustomRegions((prev) => ({
+                                ...prev,
+                                [currentRegion.zip]: resolved,
+                              }));
+                            }
+                          }
+                        } finally {
+                          setIsLookingUpStores(false);
+                        }
+                      }}
+                      title="Look up exact nearest store addresses for this ZIP via Google Search"
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition-colors"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Lookup Live</span>
+                    </button>
+                  </div>
                 </div>
+
+                {isEditingAddresses ? (
+                  <div className="space-y-3 pt-2 border-t border-slate-100 text-xs">
+                    {/* Food City Editor */}
+                    <div className="space-y-1">
+                      <label className="font-semibold text-slate-800 block">
+                        Food City Store & Street Address
+                      </label>
+                      <input
+                        type="text"
+                        value={addressDraft.food_city_name}
+                        onChange={(e) =>
+                          setAddressDraft((d) => ({ ...d, food_city_name: e.target.value }))
+                        }
+                        placeholder="Store Name"
+                        className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md"
+                      />
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={addressDraft.food_city_addr}
+                          onChange={(e) =>
+                            setAddressDraft((d) => ({ ...d, food_city_addr: e.target.value }))
+                          }
+                          placeholder="Full Street Address"
+                          className="flex-1 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md"
+                        />
+                        <input
+                          type="number"
+                          step="0.1"
+                          min="0.1"
+                          value={addressDraft.food_city_dist}
+                          onChange={(e) =>
+                            setAddressDraft((d) => ({ ...d, food_city_dist: e.target.value }))
+                          }
+                          placeholder="Miles"
+                          className="w-16 px-2 py-1.5 font-mono bg-slate-50 border border-slate-200 rounded-md"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Food Lion Editor */}
+                    <div className="space-y-1">
+                      <label className="font-semibold text-slate-800 block">
+                        Food Lion Store & Street Address
+                      </label>
+                      <input
+                        type="text"
+                        value={addressDraft.food_lion_name}
+                        onChange={(e) =>
+                          setAddressDraft((d) => ({ ...d, food_lion_name: e.target.value }))
+                        }
+                        placeholder="Store Name"
+                        className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md"
+                      />
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={addressDraft.food_lion_addr}
+                          onChange={(e) =>
+                            setAddressDraft((d) => ({ ...d, food_lion_addr: e.target.value }))
+                          }
+                          placeholder="Full Street Address"
+                          className="flex-1 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md"
+                        />
+                        <input
+                          type="number"
+                          step="0.1"
+                          min="0.1"
+                          value={addressDraft.food_lion_dist}
+                          onChange={(e) =>
+                            setAddressDraft((d) => ({ ...d, food_lion_dist: e.target.value }))
+                          }
+                          placeholder="Miles"
+                          className="w-16 px-2 py-1.5 font-mono bg-slate-50 border border-slate-200 rounded-md"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Walmart Editor */}
+                    <div className="space-y-1">
+                      <label className="font-semibold text-slate-800 block">
+                        Walmart Store & Street Address
+                      </label>
+                      <input
+                        type="text"
+                        value={addressDraft.walmart_name}
+                        onChange={(e) =>
+                          setAddressDraft((d) => ({ ...d, walmart_name: e.target.value }))
+                        }
+                        placeholder="Store Name"
+                        className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md"
+                      />
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={addressDraft.walmart_addr}
+                          onChange={(e) =>
+                            setAddressDraft((d) => ({ ...d, walmart_addr: e.target.value }))
+                          }
+                          placeholder="Full Street Address"
+                          className="flex-1 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md"
+                        />
+                        <input
+                          type="number"
+                          step="0.1"
+                          min="0.1"
+                          value={addressDraft.walmart_dist}
+                          onChange={(e) =>
+                            setAddressDraft((d) => ({ ...d, walmart_dist: e.target.value }))
+                          }
+                          placeholder="Miles"
+                          className="w-16 px-2 py-1.5 font-mono bg-slate-50 border border-slate-200 rounded-md"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const updated: ZipRegion = {
+                          ...currentRegion,
+                          branches: {
+                            food_city: {
+                              ...currentRegion.branches.food_city,
+                              storeName: addressDraft.food_city_name.trim() || 'Food City',
+                              address: addressDraft.food_city_addr.trim(),
+                              distanceMiles: Math.max(
+                                0.1,
+                                parseFloat(addressDraft.food_city_dist) || 1.5
+                              ),
+                            },
+                            food_lion: {
+                              ...currentRegion.branches.food_lion,
+                              storeName: addressDraft.food_lion_name.trim() || 'Food Lion',
+                              address: addressDraft.food_lion_addr.trim(),
+                              distanceMiles: Math.max(
+                                0.1,
+                                parseFloat(addressDraft.food_lion_dist) || 1.5
+                              ),
+                            },
+                            walmart: {
+                              ...currentRegion.branches.walmart,
+                              storeName:
+                                addressDraft.walmart_name.trim() || 'Walmart Supercenter',
+                              address: addressDraft.walmart_addr.trim(),
+                              distanceMiles: Math.max(
+                                0.1,
+                                parseFloat(addressDraft.walmart_dist) || 2.0
+                              ),
+                            },
+                          },
+                        };
+                        setCustomRegions((prev) => ({
+                          ...prev,
+                          [currentRegion.zip]: updated,
+                        }));
+                        setIsEditingAddresses(false);
+                      }}
+                      className="w-full py-2 px-3 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded-lg transition-colors"
+                    >
+                      Save Store Addresses for ZIP {currentRegion.zip}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100 text-xs">
+                    {(['food_city', 'food_lion', 'walmart'] as StoreId[]).map((sId) => {
+                      const br = currentRegion.branches[sId];
+                      return (
+                        <div key={sId} className="py-2.5 first:pt-0 last:pb-0">
+                          <div className="flex items-center justify-between font-semibold text-slate-800">
+                            <span>{br.storeName}</span>
+                            <span className="font-mono text-slate-500">
+                              {br.distanceMiles.toFixed(1)} mi
+                            </span>
+                          </div>
+                          <p className="text-slate-600 font-medium mt-0.5">{br.address}</p>
+                          <p className="text-slate-500 mt-0.5">{br.tagline}</p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </aside>
           </div>
