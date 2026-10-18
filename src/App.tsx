@@ -35,9 +35,25 @@ import {
   GroceryCatalogItem,
   ZipRegion,
   resolveZipRegion,
+  buildRegionFromCoordinates,
 } from './data/groceryData';
 import ChatbotDrawer from './components/ChatbotDrawer';
 import ImageStudioModal from './components/ImageStudioModal';
+
+// Helper to resolve backend API URL both on Web and inside standalone Capacitor Android APK
+const CLOUD_BACKEND_BASE = 'https://ais-pre-qowygau5tet223fm2t22im-244351681856.us-west2.run.app';
+function getApiEndpoint(path: string): string {
+  if (typeof window !== 'undefined') {
+    const isCapacitorOrLocalApk =
+      window.location.protocol === 'capacitor:' ||
+      window.location.protocol === 'file:' ||
+      (window.location.hostname === 'localhost' && window.location.port !== '3000');
+    if (isCapacitorOrLocalApk) {
+      return `${CLOUD_BACKEND_BASE}${path}`;
+    }
+  }
+  return path;
+}
 
 export interface CartEntry {
   item: GroceryCatalogItem;
@@ -217,13 +233,15 @@ export default function App() {
     try {
       localStorage.removeItem('cartscout_verified_zip_regions_v1');
       localStorage.removeItem('cartscout_verified_zip_regions_v5');
-      const saved = localStorage.getItem('cartscout_verified_zip_regions_v6');
+      localStorage.removeItem('cartscout_verified_zip_regions_v6');
+      const saved = localStorage.getItem('cartscout_verified_zip_regions_v7');
       return saved ? JSON.parse(saved) : {};
     } catch {
       return {};
     }
   });
   const [isLookingUpStores, setIsLookingUpStores] = useState<boolean>(false);
+  const [zipStatusMessage, setZipStatusMessage] = useState<string | null>(null);
   const [isEditingAddresses, setIsEditingAddresses] = useState<boolean>(false);
   const [addressDraft, setAddressDraft] = useState<{
     food_city_name: string;
@@ -249,13 +267,13 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem('cartscout_verified_zip_regions_v6', JSON.stringify(customRegions));
+      localStorage.setItem('cartscout_verified_zip_regions_v7', JSON.stringify(customRegions));
     } catch {
       // ignore storage errors
     }
   }, [customRegions]);
 
-  // Resolve current ZIP region metadata & store branches (prioritizes user/live-verified regions, then preset verified hubs)
+  // Resolve current ZIP region metadata & store branches (prioritizes user/live-verified regions, then offline coordinate database)
   const currentRegion = useMemo(() => {
     if (customRegions[zipCode]) {
       return customRegions[zipCode];
@@ -263,73 +281,131 @@ export default function App() {
     return resolveZipRegion(zipCode);
   }, [zipCode, customRegions]);
 
-  // Automatically resolve exact real-world store addresses via Google Search grounding when a non-preset 5-digit ZIP is entered
-  useEffect(() => {
-    if (
-      zipCode.length === 5 &&
-      !PRESET_ZIP_REGIONS[zipCode] &&
-      !customRegions[zipCode] &&
-      zipCode !== '37660' &&
-      zipCode !== '24011'
-    ) {
-      let cancelled = false;
-      setIsLookingUpStores(true);
-      fetch('/api/lookup-stores-by-zip', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ zipCode }),
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (cancelled || !data || !data.foodCity || !data.foodLion || !data.walmart) return;
-          const baseFallback = resolveZipRegion(zipCode);
-          const resolvedState = (data.state || baseFallback.state || '').toUpperCase();
-          const effectiveTaxRate =
-            resolvedState === 'VA' ? 0.01 : baseFallback.branches.food_city.taxRate;
-          const resolved: ZipRegion = {
-            ...baseFallback,
-            zip: zipCode,
-            city: data.city || baseFallback.city,
-            state: data.state || baseFallback.state,
-            regionLabel: data.regionLabel || `${data.city || 'Local'}, ${data.state || ''}`,
-            branches: {
-              food_city: {
-                ...baseFallback.branches.food_city,
-                taxRate: effectiveTaxRate,
-                storeName: data.foodCity.storeName || baseFallback.branches.food_city.storeName,
-                address: data.foodCity.address || baseFallback.branches.food_city.address,
-                distanceMiles: Number(data.foodCity.distanceMiles) || baseFallback.branches.food_city.distanceMiles,
-              },
-              food_lion: {
-                ...baseFallback.branches.food_lion,
-                taxRate: effectiveTaxRate,
-                storeName: data.foodLion.storeName || baseFallback.branches.food_lion.storeName,
-                address: data.foodLion.address || baseFallback.branches.food_lion.address,
-                distanceMiles: Number(data.foodLion.distanceMiles) || baseFallback.branches.food_lion.distanceMiles,
-              },
-              walmart: {
-                ...baseFallback.branches.walmart,
-                taxRate: effectiveTaxRate,
-                storeName: data.walmart.storeName || baseFallback.branches.walmart.storeName,
-                address: data.walmart.address || baseFallback.branches.walmart.address,
-                distanceMiles: Number(data.walmart.distanceMiles) || baseFallback.branches.walmart.distanceMiles,
-              },
-            },
-          };
-          setCustomRegions((prev) => ({ ...prev, [zipCode]: resolved }));
-        })
-        .catch(() => {
-          // fallback already active
-        })
-        .finally(() => {
-          if (!cancelled) setIsLookingUpStores(false);
-        });
-
-      return () => {
-        cancelled = true;
-      };
+  // Standalone APK + Web ZIP resolver: uses direct client-side Zippopotam.us geocoding + coordinate Haversine locator + optional backend enrichment
+  const lookupAndResolveZip = async (targetZip: string, forceRefresh = false) => {
+    const clean = (targetZip || '').replace(/\D/g, '').slice(0, 5);
+    if (clean.length !== 5) {
+      setZipStatusMessage('Please enter a valid 5-digit US ZIP code.');
+      return;
     }
-  }, [zipCode, customRegions]);
+
+    setZipCode(clean);
+    setZipInput(clean);
+
+    // 1. Immediately compute offline region from built-in store coordinates
+    const immediateRegion = resolveZipRegion(clean);
+    if (!customRegions[clean] || forceRefresh) {
+      setCustomRegions((prev) => ({ ...prev, [clean]: immediateRegion }));
+    }
+    setZipStatusMessage(
+      `Active: ZIP ${clean} · ${immediateRegion.city}, ${immediateRegion.state} (${(
+        immediateRegion.branches.food_city.taxRate * 100
+      ).toFixed(1)}% Food Tax)`
+    );
+
+    // If it's a verified preset ZIP and not forced, no network call needed
+    if (PRESET_ZIP_REGIONS[clean] && !forceRefresh) {
+      return;
+    }
+
+    setIsLookingUpStores(true);
+    try {
+      // 2. Direct client-side call to Zippopotam.us (CORS enabled, works 100% standalone inside Android APK without Express server)
+      let geocodedRegion: ZipRegion | null = null;
+      try {
+        const geoRes = await fetch(`https://api.zippopotam.us/us/${clean}`);
+        if (geoRes.ok) {
+          const geoData = await geoRes.json();
+          const place = geoData?.places?.[0];
+          if (place) {
+            const city = place['place name'] || immediateRegion.city;
+            const state = (place['state abbreviation'] || immediateRegion.state || 'VA').toUpperCase();
+            const lat = parseFloat(place.latitude);
+            const lon = parseFloat(place.longitude);
+            if (!Number.isNaN(lat) && !Number.isNaN(lon)) {
+              geocodedRegion = buildRegionFromCoordinates(clean, city, state, lat, lon);
+              setCustomRegions((prev) => ({ ...prev, [clean]: geocodedRegion! }));
+              setZipStatusMessage(
+                `Active: ZIP ${clean} · ${city}, ${state} (${(
+                  geocodedRegion.branches.food_city.taxRate * 100
+                ).toFixed(1)}% Food Tax)`
+              );
+            }
+          }
+        }
+      } catch {
+        // Offline or network blocked; immediateRegion is already active
+      }
+
+      // 3. Optional backend Google Search Grounded enrichment (works on web & APK via Cloud Run CORS)
+      try {
+        const apiRes = await fetch(getApiEndpoint('/api/lookup-stores-by-zip'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ zipCode: clean }),
+        });
+        if (apiRes.ok) {
+          const data = await apiRes.json();
+          if (data?.foodCity?.address && data?.foodLion?.address && data?.walmart?.address) {
+            const base = geocodedRegion || immediateRegion;
+            const resolvedState = (data.state || base.state || '').toUpperCase();
+            const effectiveTaxRate =
+              resolvedState === 'VA' ? 0.01 : base.branches.food_city.taxRate;
+            const enriched: ZipRegion = {
+              ...base,
+              zip: clean,
+              city: data.city || base.city,
+              state: data.state || base.state,
+              regionLabel: data.regionLabel || `${data.city || base.city}, ${data.state || base.state}`,
+              branches: {
+                food_city: {
+                  ...base.branches.food_city,
+                  taxRate: effectiveTaxRate,
+                  storeName: data.foodCity.storeName || base.branches.food_city.storeName,
+                  address: data.foodCity.address || base.branches.food_city.address,
+                  distanceMiles:
+                    Number(data.foodCity.distanceMiles) || base.branches.food_city.distanceMiles,
+                },
+                food_lion: {
+                  ...base.branches.food_lion,
+                  taxRate: effectiveTaxRate,
+                  storeName: data.foodLion.storeName || base.branches.food_lion.storeName,
+                  address: data.foodLion.address || base.branches.food_lion.address,
+                  distanceMiles:
+                    Number(data.foodLion.distanceMiles) || base.branches.food_lion.distanceMiles,
+                },
+                walmart: {
+                  ...base.branches.walmart,
+                  taxRate: effectiveTaxRate,
+                  storeName: data.walmart.storeName || base.branches.walmart.storeName,
+                  address: data.walmart.address || base.branches.walmart.address,
+                  distanceMiles:
+                    Number(data.walmart.distanceMiles) || base.branches.walmart.distanceMiles,
+                },
+              },
+            };
+            setCustomRegions((prev) => ({ ...prev, [clean]: enriched }));
+            setZipStatusMessage(
+              `Active: ZIP ${clean} · ${enriched.city}, ${enriched.state} (${(
+                effectiveTaxRate * 100
+              ).toFixed(1)}% Food Tax)`
+            );
+          }
+        }
+      } catch {
+        // Standalone client-side geocodedRegion / immediateRegion remains active
+      }
+    } finally {
+      setIsLookingUpStores(false);
+    }
+  };
+
+  // Automatically resolve non-preset ZIP on initial mount if needed
+  useEffect(() => {
+    if (zipCode.length === 5 && !PRESET_ZIP_REGIONS[zipCode] && !customRegions[zipCode]) {
+      lookupAndResolveZip(zipCode, false);
+    }
+  }, [zipCode]);
 
   // Helper to compute exact unit price of an item at a given store in the current ZIP code
   const getEffectiveUnitPrice = (item: GroceryCatalogItem, storeId: StoreId): number => {
@@ -706,10 +782,7 @@ export default function App() {
 
   const handleZipSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = zipInput.replace(/\D/g, '').slice(0, 5);
-    if (cleaned.length === 5) {
-      setZipCode(cleaned);
-    }
+    lookupAndResolveZip(zipInput, false);
   };
 
   // Add single item (checks catalog match first, otherwise calls AI estimator with instant local fallback)
@@ -735,7 +808,7 @@ export default function App() {
     setCustomItemError(null);
 
     try {
-      const response = await fetch('/api/estimate-item', {
+      const response = await fetch(getApiEndpoint('/api/estimate-item'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -847,7 +920,7 @@ export default function App() {
       // If there are unmatched custom items, try batch AI pricing or fallback
       if (unmatchedLines.length > 0) {
         try {
-          const response = await fetch('/api/parse-list', {
+          const response = await fetch(getApiEndpoint('/api/parse-list'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1115,48 +1188,74 @@ export default function App() {
             </div>
 
             {/* Right: ZIP Code Switcher + Preset ZIPs */}
-            <div className="flex flex-wrap items-center gap-3">
-              <form onSubmit={handleZipSubmit} className="flex items-center gap-2">
-                <div className="relative">
-                  <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={5}
-                    value={zipInput}
-                    onChange={(e) => setZipInput(e.target.value.replace(/\D/g, ''))}
-                    placeholder="Enter 5-digit ZIP"
-                    aria-label="ZIP Code"
-                    className="w-36 pl-9 pr-3 py-2 text-sm font-mono bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="px-3.5 py-2 text-xs font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  Update ZIP
-                </button>
-              </form>
-
-              <div className="flex items-center gap-1.5 overflow-x-auto">
-                {Object.values(PRESET_ZIP_REGIONS).map((reg) => (
+            <div className="flex flex-col items-start lg:items-end gap-2">
+              <div className="flex flex-wrap items-center gap-3">
+                <form onSubmit={handleZipSubmit} className="flex items-center gap-2">
+                  <div className="relative">
+                    <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      maxLength={5}
+                      value={zipInput}
+                      onChange={(e) => {
+                        const val = e.target.value.replace(/\D/g, '').slice(0, 5);
+                        setZipInput(val);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          lookupAndResolveZip(zipInput, false);
+                        }
+                      }}
+                      placeholder="Enter 5-digit ZIP"
+                      aria-label="ZIP Code"
+                      className="w-36 pl-9 pr-3 py-2 text-sm font-mono bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    />
+                  </div>
                   <button
-                    key={reg.zip}
                     type="button"
-                    onClick={() => {
-                      setZipCode(reg.zip);
-                      setZipInput(reg.zip);
-                    }}
-                    className={`px-2.5 py-1.5 text-xs font-mono rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                      zipCode === reg.zip
-                        ? 'bg-slate-900 text-white font-semibold'
-                        : 'bg-slate-100 text-slate-600 hover:text-slate-900'
-                    }`}
+                    onClick={() => lookupAndResolveZip(zipInput, false)}
+                    disabled={isLookingUpStores}
+                    className="px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 active:bg-emerald-900 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    {reg.zip} {reg.city}
+                    {isLookingUpStores ? 'Updating...' : 'Update ZIP'}
                   </button>
-                ))}
+                </form>
+
+                <div className="flex items-center gap-1.5 overflow-x-auto">
+                  {Object.values(PRESET_ZIP_REGIONS).map((reg) => (
+                    <button
+                      key={reg.zip}
+                      type="button"
+                      onClick={() => {
+                        setZipCode(reg.zip);
+                        setZipInput(reg.zip);
+                        setZipStatusMessage(
+                          `Active: ZIP ${reg.zip} · ${reg.city}, ${reg.state} (${(
+                            reg.branches.food_city.taxRate * 100
+                          ).toFixed(1)}% Food Tax)`
+                        );
+                      }}
+                      className={`px-2.5 py-1.5 text-xs font-mono rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        zipCode === reg.zip
+                          ? 'bg-slate-900 text-white font-semibold'
+                          : 'bg-slate-100 text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {reg.zip} {reg.city}
+                    </button>
+                  ))}
+                </div>
               </div>
+
+              {zipStatusMessage && (
+                <div className="text-xs font-medium text-emerald-800 flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>{zipStatusMessage}</span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -2344,68 +2443,9 @@ export default function App() {
                     <button
                       type="button"
                       disabled={isLookingUpStores}
-                      onClick={async () => {
-                        setIsLookingUpStores(true);
-                        try {
-                          const res = await fetch('/api/lookup-stores-by-zip', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ zipCode: currentRegion.zip }),
-                          });
-                          if (res.ok) {
-                            const data = await res.json();
-                            if (data?.foodCity && data?.foodLion && data?.walmart) {
-                              const baseFallback = resolveZipRegion(currentRegion.zip);
-                              const resolvedState = (data.state || baseFallback.state || '').toUpperCase();
-                              const effectiveTaxRate =
-                                resolvedState === 'VA' ? 0.01 : baseFallback.branches.food_city.taxRate;
-                              const resolved: ZipRegion = {
-                                ...baseFallback,
-                                zip: currentRegion.zip,
-                                city: data.city || baseFallback.city,
-                                state: data.state || baseFallback.state,
-                                regionLabel:
-                                  data.regionLabel ||
-                                  `${data.city || baseFallback.city}, ${data.state || baseFallback.state}`,
-                                branches: {
-                                  food_city: {
-                                    ...baseFallback.branches.food_city,
-                                    taxRate: effectiveTaxRate,
-                                    storeName: data.foodCity.storeName,
-                                    address: data.foodCity.address,
-                                    distanceMiles:
-                                      Number(data.foodCity.distanceMiles) || 1.5,
-                                  },
-                                  food_lion: {
-                                    ...baseFallback.branches.food_lion,
-                                    taxRate: effectiveTaxRate,
-                                    storeName: data.foodLion.storeName,
-                                    address: data.foodLion.address,
-                                    distanceMiles:
-                                      Number(data.foodLion.distanceMiles) || 1.5,
-                                  },
-                                  walmart: {
-                                    ...baseFallback.branches.walmart,
-                                    taxRate: effectiveTaxRate,
-                                    storeName: data.walmart.storeName,
-                                    address: data.walmart.address,
-                                    distanceMiles:
-                                      Number(data.walmart.distanceMiles) || 2.0,
-                                  },
-                                },
-                              };
-                              setCustomRegions((prev) => ({
-                                ...prev,
-                                [currentRegion.zip]: resolved,
-                              }));
-                            }
-                          }
-                        } finally {
-                          setIsLookingUpStores(false);
-                        }
-                      }}
-                      title="Look up exact nearest store addresses for this ZIP via Google Search"
-                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition-colors"
+                      onClick={() => lookupAndResolveZip(currentRegion.zip, true)}
+                      title="Look up exact nearest store addresses for this ZIP"
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition-colors cursor-pointer"
                     >
                       <RotateCcw className="w-3 h-3" />
                       <span>Lookup Live</span>
