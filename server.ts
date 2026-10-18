@@ -205,8 +205,13 @@ app.post('/api/estimate-item', async (req, res) => {
     }
 
     const ai = getAiClient();
-    const response = await generateWithFallback(ai, 'gemini-3.1-flash-lite', {
-      contents: `Estimate realistic current shelf prices in USD for the grocery item "${itemName}" at Food City, Food Lion, and Walmart near ZIP code ${zipCode || '37919'}. Return realistic unit size and category.`,
+    const response = await generateWithFallback(ai, 'gemini-2.5-flash', {
+      contents: `Provide accurate 2025/2026 US retail grocery shelf prices in USD for "${itemName}" at Food City (K-VA-T), Food Lion, and Walmart Supercenter near ZIP code ${
+        zipCode || '24210'
+      }.
+Pricing rules:
+- Use realistic standard retail price endings (e.g., .98, .48, .97 at Walmart; .99, .49, .29, .79 at Food Lion and Food City).
+- Provide both the national-brand / regular price, the loyalty card price (Food City ValuCard / Food Lion MVP), and the store-brand equivalent price (Walmart Great Value, Food Lion brand, Food City Crav'n Flavor / Valu Time).`,
       config: {
         responseMimeType: 'application/json',
         responseSchema: {
@@ -215,15 +220,21 @@ app.post('/api/estimate-item', async (req, res) => {
             name: { type: Type.STRING, description: 'Clean standardized product name' },
             category: {
               type: Type.STRING,
-              description: 'One of: Produce, Dairy & Eggs, Meat & Seafood, Pantry, Bakery, Frozen, Beverages, Household',
+              description:
+                'One of: Produce, Dairy & Eggs, Meat & Seafood, Pantry, Bakery, Frozen, Beverages, Household',
             },
-            unit: { type: Type.STRING, description: 'Standard package size, e.g., 16 oz, 1 gal, 1 lb' },
-            foodCityPrice: { type: Type.NUMBER, description: 'Regular price at Food City in USD' },
-            foodCityPromo: { type: Type.STRING, description: 'Optional ValuCard deal label or empty string' },
-            foodLionPrice: { type: Type.NUMBER, description: 'Regular price at Food Lion in USD' },
-            foodLionPromo: { type: Type.STRING, description: 'Optional MVP deal label or empty string' },
+            unit: { type: Type.STRING, description: 'Standard package size, e.g., 16 oz, 1 Gallon, 1 lb' },
+            foodCityBasePrice: { type: Type.NUMBER, description: 'Regular non-card shelf price at Food City in USD' },
+            foodCityPrice: { type: Type.NUMBER, description: 'ValuCard loyalty price at Food City in USD' },
+            foodCityStoreBrandPrice: { type: Type.NUMBER, description: 'Food City / Crav\'n / Valu Time store brand price in USD' },
+            foodCityPromo: { type: Type.STRING, description: 'ValuCard deal label' },
+            foodLionBasePrice: { type: Type.NUMBER, description: 'Regular non-MVP price at Food Lion in USD' },
+            foodLionPrice: { type: Type.NUMBER, description: 'MVP loyalty price at Food Lion in USD' },
+            foodLionStoreBrandPrice: { type: Type.NUMBER, description: 'Food Lion store brand price in USD' },
+            foodLionPromo: { type: Type.STRING, description: 'MVP deal label' },
             walmartPrice: { type: Type.NUMBER, description: 'Everyday Low Price at Walmart in USD' },
-            walmartPromo: { type: Type.STRING, description: 'Optional Rollback label or empty string' },
+            walmartStoreBrandPrice: { type: Type.NUMBER, description: 'Great Value / Marketside store brand price at Walmart in USD' },
+            walmartPromo: { type: Type.STRING, description: 'Everyday Low or Rollback label' },
           },
           required: [
             'name',
@@ -257,10 +268,11 @@ app.post('/api/parse-list', async (req, res) => {
     }
 
     const ai = getAiClient();
-    const response = await generateWithFallback(ai, 'gemini-3.1-flash-lite', {
-      contents: `Parse the following user grocery list into individual grocery items with quantities, standard package units, and realistic current shelf prices in USD at Food City, Food Lion, and Walmart near ZIP code ${
-        zipCode || '37919'
-      }.\n\nUser Grocery List:\n${rawListText}`,
+    const response = await generateWithFallback(ai, 'gemini-2.5-flash', {
+      contents: `Parse the following user grocery list into individual grocery items with quantities, standard package units, and accurate 2025/2026 retail shelf prices in USD at Food City, Food Lion, and Walmart Supercenter near ZIP code ${
+        zipCode || '24210'
+      }.
+Use realistic retail price endings (.98, .48, .97 at Walmart; .99, .49, .29, .79 at Food City & Food Lion).\n\nUser Grocery List:\n${rawListText}`,
       config: {
         responseMimeType: 'application/json',
         responseSchema: {
@@ -275,10 +287,13 @@ app.post('/api/parse-list', async (req, res) => {
                 description:
                   'One of: Produce, Dairy & Eggs, Meat & Seafood, Pantry, Bakery, Frozen, Beverages, Household',
               },
-              unit: { type: Type.STRING, description: 'Standard package size, e.g., 16 oz, 1 gal, 1 lb' },
-              foodCityPrice: { type: Type.NUMBER, description: 'Unit price at Food City in USD' },
-              foodLionPrice: { type: Type.NUMBER, description: 'Unit price at Food Lion in USD' },
-              walmartPrice: { type: Type.NUMBER, description: 'Unit price at Walmart in USD' },
+              unit: { type: Type.STRING, description: 'Standard package size, e.g., 16 oz, 1 Gallon, 1 lb' },
+              foodCityPrice: { type: Type.NUMBER, description: 'ValuCard unit price at Food City in USD' },
+              foodCityStoreBrandPrice: { type: Type.NUMBER, description: 'Store brand unit price at Food City in USD' },
+              foodLionPrice: { type: Type.NUMBER, description: 'MVP unit price at Food Lion in USD' },
+              foodLionStoreBrandPrice: { type: Type.NUMBER, description: 'Store brand unit price at Food Lion in USD' },
+              walmartPrice: { type: Type.NUMBER, description: 'Everyday Low unit price at Walmart in USD' },
+              walmartStoreBrandPrice: { type: Type.NUMBER, description: 'Great Value store brand unit price at Walmart in USD' },
             },
             required: [
               'name',
@@ -301,6 +316,65 @@ app.post('/api/parse-list', async (req, res) => {
     console.error('Gemini Parse List Error:', error);
     res.status(500).json({
       error: error?.message || 'Failed to parse grocery list.',
+    });
+  }
+});
+
+// 2c. Live Cart Price Refresh Endpoint across Food City, Food Lion, and Walmart
+app.post('/api/refresh-cart-prices', async (req, res) => {
+  try {
+    const { items, zipCode } = req.body;
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Items array is required.' });
+    }
+
+    const ai = getAiClient();
+    const response = await generateWithFallback(ai, 'gemini-2.5-flash', {
+      contents: `Provide accurate 2025/2026 US retail grocery shelf prices in USD for the following items at Food City (K-VA-T), Food Lion, and Walmart Supercenter near ZIP code ${
+        zipCode || '24210'
+      }.
+Use realistic retail price endings (.98, .48, .97 at Walmart; .99, .49, .29, .79 at Food City and Food Lion).
+Items to price:
+${JSON.stringify(items)}`,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              id: { type: Type.STRING },
+              foodCityBasePrice: { type: Type.NUMBER },
+              foodCityLoyaltyPrice: { type: Type.NUMBER },
+              foodCityStoreBrandPrice: { type: Type.NUMBER },
+              foodLionBasePrice: { type: Type.NUMBER },
+              foodLionLoyaltyPrice: { type: Type.NUMBER },
+              foodLionStoreBrandPrice: { type: Type.NUMBER },
+              walmartBasePrice: { type: Type.NUMBER },
+              walmartStoreBrandPrice: { type: Type.NUMBER },
+            },
+            required: [
+              'id',
+              'foodCityBasePrice',
+              'foodCityLoyaltyPrice',
+              'foodCityStoreBrandPrice',
+              'foodLionBasePrice',
+              'foodLionLoyaltyPrice',
+              'foodLionStoreBrandPrice',
+              'walmartBasePrice',
+              'walmartStoreBrandPrice',
+            ],
+          },
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text?.trim() || '[]');
+    res.json({ updatedPrices: Array.isArray(parsed) ? parsed : [] });
+  } catch (error: any) {
+    console.error('Gemini Refresh Cart Prices Error:', error);
+    res.status(500).json({
+      error: error?.message || 'Failed to refresh cart prices.',
     });
   }
 });
@@ -487,7 +561,11 @@ CRITICAL RULES:
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        watch: null,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

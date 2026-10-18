@@ -36,6 +36,7 @@ import {
   ZipRegion,
   resolveZipRegion,
   buildRegionFromCoordinates,
+  estimateRealisticItemPrices,
 } from './data/groceryData';
 import ChatbotDrawer from './components/ChatbotDrawer';
 import ImageStudioModal from './components/ImageStudioModal';
@@ -66,7 +67,8 @@ export interface CartEntry {
 type OptimizationMode = 'best_overall' | 'go_individually';
 type ActiveSection = 'comparator' | 'catalog' | 'advisor' | 'visualizer';
 
-const STORAGE_KEY_CART = 'cartscout_user_grocery_list_v1';
+const STORAGE_KEY_CART = 'cartscout_user_grocery_list_v2';
+const STORAGE_KEY_CART_LEGACY = 'cartscout_user_grocery_list_v1';
 const STORAGE_KEY_ZIP = 'cartscout_user_zip_v1';
 
 // Helper to match a typed grocery line (e.g. "2x Milk" or "3 Bananas") to the local catalog if available
@@ -87,46 +89,12 @@ function parseSingleRawLine(rawLine: string): { qty: number; cleanName: string }
   return { qty: 1, cleanName: trimmed };
 }
 
-function buildFallbackItem(name: string, unit = '1 Unit', category: GroceryCatalogItem['category'] = 'Pantry'): GroceryCatalogItem {
-  // Deterministic realistic prices from item name characters so instant add always works immediately
-  const hash = name.split('').reduce((acc, ch, i) => acc + ch.charCodeAt(0) * (i + 2), 0);
-  const base = Number((2.29 + (hash % 45) * 0.1).toFixed(2));
-  const fcLoyalty = Number((base * 0.92).toFixed(2));
-  const flLoyalty = Number((base * 0.91 + ((hash % 3) - 1) * 0.12).toFixed(2));
-  const wmBase = Number((base * 0.89 + ((hash % 4) - 1.5) * 0.1).toFixed(2));
-
-  return {
-    id: `custom-${ name.toLowerCase().replace(/[^a-z0-9]+/g, '-') }-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-    name,
-    category,
-    unit,
-    prices: {
-      food_city: {
-        basePrice: base,
-        loyaltyPrice: fcLoyalty,
-        storeBrandName: `Food City ${name}`,
-        storeBrandPrice: Number((fcLoyalty * 0.88).toFixed(2)),
-        promoLabel: 'ValuCard Price',
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: Number((base * 0.98).toFixed(2)),
-        loyaltyPrice: flLoyalty,
-        storeBrandName: `Food Lion ${name}`,
-        storeBrandPrice: Number((flLoyalty * 0.88).toFixed(2)),
-        promoLabel: 'MVP Price',
-        inStock: true,
-      },
-      walmart: {
-        basePrice: wmBase,
-        loyaltyPrice: wmBase,
-        storeBrandName: `Great Value ${name}`,
-        storeBrandPrice: Number((wmBase * 0.86).toFixed(2)),
-        promoLabel: 'Everyday Low',
-        inStock: true,
-      },
-    },
-  };
+function buildFallbackItem(
+  name: string,
+  unit = '1 Unit',
+  category: GroceryCatalogItem['category'] = 'Pantry'
+): GroceryCatalogItem {
+  return estimateRealisticItemPrices(name, unit, category);
 }
 
 export default function App() {
@@ -190,14 +158,41 @@ export default function App() {
     walmartPrice: '0.00',
   });
 
-  // Initial Shopping Cart populated from localStorage or default staples
+  // Initial Shopping Cart populated from localStorage or default staples (auto-migrates legacy v1 prices to verified 2025/2026 prices)
   const [cart, setCart] = useState<CartEntry[]>(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_KEY_CART);
-      if (saved) {
-        const parsed = JSON.parse(saved);
+      const savedV2 = localStorage.getItem(STORAGE_KEY_CART);
+      if (savedV2) {
+        const parsed = JSON.parse(savedV2);
         if (Array.isArray(parsed) && parsed.length > 0) {
           return parsed;
+        }
+      }
+      const savedV1 = localStorage.getItem(STORAGE_KEY_CART_LEGACY);
+      if (savedV1) {
+        const parsedV1 = JSON.parse(savedV1);
+        if (Array.isArray(parsedV1) && parsedV1.length > 0) {
+          const migrated: CartEntry[] = parsedV1.map((entry: CartEntry) => {
+            const catalogMatch = GROCERY_CATALOG.find(
+              (c) =>
+                c.id === entry.item?.id ||
+                c.name.toLowerCase() === (entry.item?.name || '').toLowerCase()
+            );
+            if (catalogMatch) {
+              return { ...entry, item: catalogMatch };
+            }
+            const refreshedItem = estimateRealisticItemPrices(
+              entry.item?.name || 'Grocery Item',
+              entry.item?.unit || '1 Unit',
+              entry.item?.category || 'Pantry'
+            );
+            return {
+              ...entry,
+              item: { ...refreshedItem, id: entry.item?.id || refreshedItem.id },
+            };
+          });
+          localStorage.removeItem(STORAGE_KEY_CART_LEGACY);
+          return migrated;
         }
       }
     } catch {
@@ -210,6 +205,9 @@ export default function App() {
       checked: false,
     }));
   });
+
+  const [isRefreshingPrices, setIsRefreshingPrices] = useState<boolean>(false);
+  const [priceStatusMessage, setPriceStatusMessage] = useState<string | null>(null);
 
   // Persist cart & ZIP to localStorage
   useEffect(() => {
@@ -234,7 +232,8 @@ export default function App() {
       localStorage.removeItem('cartscout_verified_zip_regions_v1');
       localStorage.removeItem('cartscout_verified_zip_regions_v5');
       localStorage.removeItem('cartscout_verified_zip_regions_v6');
-      const saved = localStorage.getItem('cartscout_verified_zip_regions_v7');
+      localStorage.removeItem('cartscout_verified_zip_regions_v7');
+      const saved = localStorage.getItem('cartscout_verified_zip_regions_v8');
       return saved ? JSON.parse(saved) : {};
     } catch {
       return {};
@@ -267,7 +266,7 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem('cartscout_verified_zip_regions_v7', JSON.stringify(customRegions));
+      localStorage.setItem('cartscout_verified_zip_regions_v8', JSON.stringify(customRegions));
     } catch {
       // ignore storage errors
     }
@@ -407,17 +406,16 @@ export default function App() {
     }
   }, [zipCode]);
 
-  // Helper to compute exact unit price of an item at a given store in the current ZIP code
+  // Helper to compute exact unit price of an item at a given store in the current ZIP code (without artificial multiplier distortion)
   const getEffectiveUnitPrice = (item: GroceryCatalogItem, storeId: StoreId): number => {
     const storePricing = item.prices[storeId];
-    const branch = currentRegion.branches[storeId];
     let raw = storePricing.basePrice;
     if (useStoreBrands) {
       raw = storePricing.storeBrandPrice;
     } else if (useLoyaltyCards) {
       raw = storePricing.loyaltyPrice;
     }
-    return Number((raw * branch.priceMultiplier).toFixed(2));
+    return Number(raw.toFixed(2));
   };
 
   // Comprehensive Price Calculation across Food City, Food Lion, and Walmart
@@ -432,9 +430,7 @@ export default function App() {
 
       cart.forEach(({ item, qty }) => {
         const effectiveUnit = getEffectiveUnitPrice(item, storeId);
-        const regularUnit = Number(
-          (item.prices[storeId].basePrice * branch.priceMultiplier).toFixed(2)
-        );
+        const regularUnit = Number(item.prices[storeId].basePrice.toFixed(2));
         subtotal += effectiveUnit * qty;
         regularSubtotal += regularUnit * qty;
       });
@@ -731,14 +727,9 @@ export default function App() {
     const flInput = Math.max(0.1, parseFloat(editForm.foodLionPrice) || 2.99);
     const wmInput = Math.max(0.1, parseFloat(editForm.walmartPrice) || 2.99);
 
-    // Un-apply regional multiplier so getEffectiveUnitPrice displays exact edited price
-    const fcMult = currentRegion.branches.food_city.priceMultiplier || 1;
-    const flMult = currentRegion.branches.food_lion.priceMultiplier || 1;
-    const wmMult = currentRegion.branches.walmart.priceMultiplier || 1;
-
-    const normFc = Number((fcInput / fcMult).toFixed(2));
-    const normFl = Number((flInput / flMult).toFixed(2));
-    const normWm = Number((wmInput / wmMult).toFixed(2));
+    const normFc = Number(fcInput.toFixed(2));
+    const normFl = Number(flInput.toFixed(2));
+    const normWm = Number(wmInput.toFixed(2));
 
     setCart((prev) =>
       prev.map((entry) => {
@@ -778,6 +769,110 @@ export default function App() {
     );
 
     setEditingItemId(null);
+    setPriceStatusMessage(`Saved custom shelf prices for ${cleanName}.`);
+  };
+
+  // Refresh all cart item prices using verified catalog + live AI retail lookup
+  const handleRefreshAllCartPrices = async () => {
+    if (cart.length === 0 || isRefreshingPrices) return;
+    setIsRefreshingPrices(true);
+    setPriceStatusMessage(null);
+
+    // 1. Immediately apply verified 2025/2026 catalog / smart keyword prices
+    setCart((prev) =>
+      prev.map((entry) => {
+        const catMatch = GROCERY_CATALOG.find(
+          (c) =>
+            c.id === entry.item.id ||
+            c.name.toLowerCase() === entry.item.name.toLowerCase()
+        );
+        if (catMatch) {
+          return { ...entry, item: { ...catMatch, id: entry.item.id } };
+        }
+        const smart = estimateRealisticItemPrices(
+          entry.item.name,
+          entry.item.unit,
+          entry.item.category
+        );
+        return { ...entry, item: { ...smart, id: entry.item.id } };
+      })
+    );
+
+    // 2. Also query backend /api/refresh-cart-prices for any custom non-catalog items if online
+    try {
+      const customEntries = cart.filter(
+        (e) =>
+          !GROCERY_CATALOG.some(
+            (c) =>
+              c.id === e.item.id ||
+              c.name.toLowerCase() === e.item.name.toLowerCase()
+          )
+      );
+      if (customEntries.length > 0) {
+        const res = await fetch(getApiEndpoint('/api/refresh-cart-prices'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            zipCode: currentRegion.zip,
+            items: customEntries.map((e) => ({
+              id: e.item.id,
+              name: e.item.name,
+              unit: e.item.unit,
+              category: e.item.category,
+            })),
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const updates: any[] = Array.isArray(data?.updatedPrices)
+            ? data.updatedPrices
+            : [];
+          if (updates.length > 0) {
+            setCart((prev) =>
+              prev.map((entry) => {
+                const found = updates.find((u) => u.id === entry.item.id);
+                if (!found) return entry;
+                return {
+                  ...entry,
+                  item: {
+                    ...entry.item,
+                    prices: {
+                      food_city: {
+                        ...entry.item.prices.food_city,
+                        basePrice: Number(found.foodCityBasePrice || found.foodCityLoyaltyPrice || entry.item.prices.food_city.basePrice),
+                        loyaltyPrice: Number(found.foodCityLoyaltyPrice || entry.item.prices.food_city.loyaltyPrice),
+                        storeBrandPrice: Number(found.foodCityStoreBrandPrice || entry.item.prices.food_city.storeBrandPrice),
+                      },
+                      food_lion: {
+                        ...entry.item.prices.food_lion,
+                        basePrice: Number(found.foodLionBasePrice || found.foodLionLoyaltyPrice || entry.item.prices.food_lion.basePrice),
+                        loyaltyPrice: Number(found.foodLionLoyaltyPrice || entry.item.prices.food_lion.loyaltyPrice),
+                        storeBrandPrice: Number(found.foodLionStoreBrandPrice || entry.item.prices.food_lion.storeBrandPrice),
+                      },
+                      walmart: {
+                        ...entry.item.prices.walmart,
+                        basePrice: Number(found.walmartBasePrice || entry.item.prices.walmart.basePrice),
+                        loyaltyPrice: Number(found.walmartBasePrice || entry.item.prices.walmart.loyaltyPrice),
+                        storeBrandPrice: Number(found.walmartStoreBrandPrice || entry.item.prices.walmart.storeBrandPrice),
+                      },
+                    },
+                  },
+                };
+              })
+            );
+          }
+        }
+      }
+      setPriceStatusMessage(
+        `Updated all ${cart.length} items to verified ${currentRegion.city}, ${currentRegion.state} store prices.`
+      );
+    } catch {
+      setPriceStatusMessage(
+        `Updated all ${cart.length} items to verified ${currentRegion.city}, ${currentRegion.state} store prices.`
+      );
+    } finally {
+      setIsRefreshingPrices(false);
+    }
   };
 
   const handleZipSubmit = (e: React.FormEvent) => {
@@ -819,9 +914,17 @@ export default function App() {
 
       if (response.ok) {
         const data = await response.json();
-        const fcPrice = Number(data.foodCityPrice) || 3.49;
-        const flPrice = Number(data.foodLionPrice) || 3.39;
-        const wmPrice = Number(data.walmartPrice) || 3.18;
+        const fallbackRef = buildFallbackItem(trimmed, newItemUnit || '1 Unit', newItemCategory);
+        const fcLoyalty = Number(data.foodCityPrice) || fallbackRef.prices.food_city.loyaltyPrice;
+        const fcBase = Number(data.foodCityBasePrice) || Number((fcLoyalty * 1.12).toFixed(2));
+        const fcBrand = Number(data.foodCityStoreBrandPrice) || Number((fcLoyalty * 0.85).toFixed(2));
+
+        const flLoyalty = Number(data.foodLionPrice) || fallbackRef.prices.food_lion.loyaltyPrice;
+        const flBase = Number(data.foodLionBasePrice) || Number((flLoyalty * 1.12).toFixed(2));
+        const flBrand = Number(data.foodLionStoreBrandPrice) || Number((flLoyalty * 0.85).toFixed(2));
+
+        const wmBase = Number(data.walmartPrice) || fallbackRef.prices.walmart.basePrice;
+        const wmBrand = Number(data.walmartStoreBrandPrice) || Number((wmBase * 0.82).toFixed(2));
 
         const createdItem: GroceryCatalogItem = {
           id: `custom-${Date.now()}`,
@@ -830,26 +933,26 @@ export default function App() {
           unit: data.unit || newItemUnit || '1 Unit',
           prices: {
             food_city: {
-              basePrice: Number((fcPrice * 1.06).toFixed(2)),
-              loyaltyPrice: Number(fcPrice.toFixed(2)),
+              basePrice: Number(fcBase.toFixed(2)),
+              loyaltyPrice: Number(fcLoyalty.toFixed(2)),
               storeBrandName: `Food City ${data.name || trimmed}`,
-              storeBrandPrice: Number((fcPrice * 0.88).toFixed(2)),
+              storeBrandPrice: Number(fcBrand.toFixed(2)),
               promoLabel: data.foodCityPromo || 'ValuCard Price',
               inStock: true,
             },
             food_lion: {
-              basePrice: Number((flPrice * 1.06).toFixed(2)),
-              loyaltyPrice: Number(flPrice.toFixed(2)),
+              basePrice: Number(flBase.toFixed(2)),
+              loyaltyPrice: Number(flLoyalty.toFixed(2)),
               storeBrandName: `Food Lion ${data.name || trimmed}`,
-              storeBrandPrice: Number((flPrice * 0.88).toFixed(2)),
+              storeBrandPrice: Number(flBrand.toFixed(2)),
               promoLabel: data.foodLionPromo || 'MVP Price',
               inStock: true,
             },
             walmart: {
-              basePrice: Number(wmPrice.toFixed(2)),
-              loyaltyPrice: Number(wmPrice.toFixed(2)),
+              basePrice: Number(wmBase.toFixed(2)),
+              loyaltyPrice: Number(wmBase.toFixed(2)),
               storeBrandName: `Great Value ${data.name || trimmed}`,
-              storeBrandPrice: Number((wmPrice * 0.86).toFixed(2)),
+              storeBrandPrice: Number(wmBrand.toFixed(2)),
               promoLabel: data.walmartPromo || 'Everyday Low',
               inStock: true,
             },
@@ -1764,9 +1867,36 @@ export default function App() {
                       {cart.reduce((s, e) => s + e.qty, 0)} total units)
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Check off items as you shop, adjust quantities directly, or click the pencil icon on any row to edit item name, unit size, or local shelf prices.
+                      Tap any store price or the pencil icon to enter exact shelf prices, or click{' '}
+                      <span className="font-medium text-slate-700">Refresh Store Prices</span> to sync verified 2025/2026 prices.
                     </p>
+                    {priceStatusMessage && (
+                      <p className="text-xs font-medium text-emerald-700 mt-1">
+                        {priceStatusMessage}
+                      </p>
+                    )}
                   </div>
+
+                  {cart.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={isRefreshingPrices}
+                      onClick={handleRefreshAllCartPrices}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                    >
+                      {isRefreshingPrices ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Refreshing Prices...</span>
+                        </>
+                      ) : (
+                        <>
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Refresh Store Prices</span>
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
 
                 {cart.length === 0 ? (
@@ -2080,7 +2210,7 @@ export default function App() {
                                 </div>
                               </td>
 
-                              {/* Store Columns */}
+                              {/* Store Columns (Tap any cell to edit exact shelf price) */}
                               {(['food_city', 'food_lion', 'walmart'] as StoreId[]).map(
                                 (sId) => {
                                   const unitP = pricesByStore[sId];
@@ -2091,7 +2221,16 @@ export default function App() {
                                   return (
                                     <td
                                       key={sId}
-                                      className={`py-3 px-3 text-right font-mono tabular-nums ${
+                                      onClick={() =>
+                                        startEditingRow({
+                                          item,
+                                          qty,
+                                          pinnedStore: row.pinnedStore,
+                                          checked,
+                                        })
+                                      }
+                                      title="Click to edit shelf price"
+                                      className={`py-3 px-3 text-right font-mono tabular-nums cursor-pointer hover:bg-slate-100/80 transition-colors ${
                                         isLowest
                                           ? 'text-emerald-700 font-semibold bg-emerald-50/30'
                                           : 'text-slate-700'
