@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   MapPin,
   Search,
@@ -26,6 +26,8 @@ import {
   CheckSquare,
   Square,
   FileText,
+  Camera,
+  Scale,
 } from 'lucide-react';
 import {
   GROCERY_CATALOG,
@@ -38,6 +40,17 @@ import {
   buildRegionFromCoordinates,
   estimateRealisticItemPrices,
 } from './data/groceryData';
+import {
+  ShelfTagUnitType,
+  normalizeShelfTagPrice,
+  compareTwoNormalizedUnits,
+  parseCatalogUnitString,
+  formatStructuredUnitString,
+} from './utils/unitNormalizer';
+import {
+  compressImageToGrayscaleBase64,
+  extractShelfTagViaRouter,
+} from './utils/aiRouter';
 import ChatbotDrawer from './components/ChatbotDrawer';
 import ImageStudioModal from './components/ImageStudioModal';
 
@@ -125,10 +138,60 @@ export default function App() {
   // Quick Add Item Form State
   const [newItemName, setNewItemName] = useState<string>('');
   const [newItemQty, setNewItemQty] = useState<number>(1);
-  const [newItemUnit, setNewItemUnit] = useState<string>('1 Unit');
+  const [newItemUnit, setNewItemUnit] = useState<string>('16 oz');
   const [newItemCategory, setNewItemCategory] = useState<GroceryCatalogItem['category']>('Produce');
   const [isAddingItem, setIsAddingItem] = useState<boolean>(false);
   const [customItemError, setCustomItemError] = useState<string | null>(null);
+
+  // Zero-Storage Shelf Tag Scanner & Deterministic Unit-Price Normalizer State
+  const [showShelfNormalizer, setShowShelfNormalizer] = useState<boolean>(true);
+  const [showSideBySideCompare, setShowSideBySideCompare] = useState<boolean>(false);
+  const [isScanningTagA, setIsScanningTagA] = useState<boolean>(false);
+  const [isScanningTagB, setIsScanningTagB] = useState<boolean>(false);
+  const [scanningRowItemId, setScanningRowItemId] = useState<string | null>(null);
+  const [scanTagError, setScanTagError] = useState<string | null>(null);
+  const [scanTagSuccessNote, setScanTagSuccessNote] = useState<string | null>(null);
+
+  // Slot A (Primary Scanned / Active Item synced with Quick Add inputs)
+  const [tagStoreA, setTagStoreA] = useState<StoreId>('walmart');
+  const [tagPriceA, setTagPriceA] = useState<string>('3.48');
+  const [tagQtyCountA, setTagQtyCountA] = useState<string>('1');
+  const [tagUnitAmountA, setTagUnitAmountA] = useState<string>('16');
+  const [tagUnitTypeA, setTagUnitTypeA] = useState<ShelfTagUnitType>('oz');
+
+  // Slot B (Side-by-Side Comparison Item in same category)
+  const [tagNameB, setTagNameB] = useState<string>('Competing Size / Brand');
+  const [tagStoreB, setTagStoreB] = useState<StoreId>('food_lion');
+  const [tagPriceB, setTagPriceB] = useState<string>('5.49');
+  const [tagQtyCountB, setTagQtyCountB] = useState<string>('1');
+  const [tagUnitAmountB, setTagUnitAmountB] = useState<string>('32');
+  const [tagUnitTypeB, setTagUnitTypeB] = useState<ShelfTagUnitType>('oz');
+
+  const fileInputRefA = useRef<HTMLInputElement | null>(null);
+  const fileInputRefB = useRef<HTMLInputElement | null>(null);
+
+  // Deterministic TypeScript Unit Normalization for Slot A & Slot B (Zero AI Math)
+  const normalizedSlotA = useMemo(() => {
+    return normalizeShelfTagPrice({
+      totalPrice: parseFloat(tagPriceA),
+      quantityCount: parseFloat(tagQtyCountA) || 1,
+      unitAmount: parseFloat(tagUnitAmountA),
+      unitType: tagUnitTypeA,
+    });
+  }, [tagPriceA, tagQtyCountA, tagUnitAmountA, tagUnitTypeA]);
+
+  const normalizedSlotB = useMemo(() => {
+    return normalizeShelfTagPrice({
+      totalPrice: parseFloat(tagPriceB),
+      quantityCount: parseFloat(tagQtyCountB) || 1,
+      unitAmount: parseFloat(tagUnitAmountB),
+      unitType: tagUnitTypeB,
+    });
+  }, [tagPriceB, tagQtyCountB, tagUnitAmountB, tagUnitTypeB]);
+
+  const sideBySideComparison = useMemo(() => {
+    return compareTwoNormalizedUnits(normalizedSlotA, normalizedSlotB);
+  }, [normalizedSlotA, normalizedSlotB]);
 
   // Bulk Paste / Text List Editor State
   const [showBulkPastePanel, setShowBulkPastePanel] = useState<boolean>(false);
@@ -480,7 +543,7 @@ export default function App() {
       walmart: [],
     };
 
-    const lineComparisons = cart.map(({ item, qty, pinnedStore, checked }) => {
+    const rawLineComparisons = cart.map(({ item, qty, pinnedStore, checked }) => {
       const pricesByStore: Record<StoreId, number> = {
         food_city: getEffectiveUnitPrice(item, 'food_city'),
         food_lion: getEffectiveUnitPrice(item, 'food_lion'),
@@ -508,6 +571,15 @@ export default function App() {
       const lineTotal = Number((chosenUnitPrice * qty).toFixed(2));
       const savedVsHighest = Number(((maxUnitPrice - chosenUnitPrice) * qty).toFixed(2));
 
+      // Deterministic unit normalization for this grocery item at its lowest/chosen price
+      const parsedPkg = parseCatalogUnitString(item.unit, item.category);
+      const normalizedUnit = normalizeShelfTagPrice({
+        totalPrice: chosenUnitPrice,
+        quantityCount: parsedPkg.quantityCount,
+        unitAmount: parsedPkg.unitAmount,
+        unitType: parsedPkg.unitType,
+      });
+
       buckets[finalStore].push({
         item,
         qty,
@@ -528,6 +600,62 @@ export default function App() {
         chosenUnitPrice,
         lineTotal,
         savedVsHighest,
+        normalizedUnit,
+      };
+    });
+
+    // Deterministic Side-by-Side Category Winner Badge Calculation (compares items in same category & unit family)
+    const categoryFamilyStats = new Map<
+      string,
+      { minRate: number; maxRate: number; count: number; winnerId: string }
+    >();
+
+    rawLineComparisons.forEach((row) => {
+      if (!row.normalizedUnit.isValid) return;
+      const key = `${row.item.category}::${row.normalizedUnit.family}`;
+      const existing = categoryFamilyStats.get(key);
+      const rate = row.normalizedUnit.primaryRate;
+      if (!existing) {
+        categoryFamilyStats.set(key, {
+          minRate: rate,
+          maxRate: rate,
+          count: 1,
+          winnerId: row.item.id,
+        });
+      } else {
+        existing.count += 1;
+        if (rate < existing.minRate) {
+          existing.minRate = rate;
+          existing.winnerId = row.item.id;
+        }
+        if (rate > existing.maxRate) {
+          existing.maxRate = rate;
+        }
+      }
+    });
+
+    const lineComparisons = rawLineComparisons.map((row) => {
+      const key = `${row.item.category}::${row.normalizedUnit.family}`;
+      const stats = categoryFamilyStats.get(key);
+      let isCategoryBestValue = false;
+      let categorySavedPct = 0;
+
+      if (
+        stats &&
+        stats.count >= 2 &&
+        stats.winnerId === row.item.id &&
+        stats.maxRate > stats.minRate
+      ) {
+        isCategoryBestValue = true;
+        categorySavedPct = Number(
+          (((stats.maxRate - stats.minRate) / stats.maxRate) * 100).toFixed(1)
+        );
+      }
+
+      return {
+        ...row,
+        isCategoryBestValue,
+        categorySavedPct,
       };
     });
 
@@ -878,6 +1006,266 @@ export default function App() {
   const handleZipSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     lookupAndResolveZip(zipInput, false);
+  };
+
+  // Zero-Storage Shelf Tag Image Handler (resizes to max 800px high-contrast grayscale JPEG, wipes canvas & input from RAM, extracts JSON with 8s timeout)
+  const handleShelfTagFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    slot: 'A' | 'B'
+  ) => {
+    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    if (!file) return;
+
+    setShowShelfNormalizer(true);
+    if (slot === 'B') {
+      setShowSideBySideCompare(true);
+    }
+    setScanTagError(null);
+    setScanTagSuccessNote(null);
+
+    if (slot === 'A') {
+      setIsScanningTagA(true);
+    } else {
+      setIsScanningTagB(true);
+    }
+
+    try {
+      // 1. Compress in-memory to max 800px high-contrast grayscale JPEG (0.7 quality) and immediately wipe canvas & file input from RAM
+      const base64Jpeg = await compressImageToGrayscaleBase64(file, inputEl);
+
+      // 2. Send through AI router with strict 8-second AbortController timeout
+      const result = await extractShelfTagViaRouter(
+        base64Jpeg,
+        getApiEndpoint('/api/scan-shelf-tag')
+      );
+
+      if (!result.ok || !result.data) {
+        setScanTagError('Tag unclear—enter price & weight manually');
+        return;
+      }
+
+      const { itemName, totalPrice, quantityCount, unitAmount, unitType } = result.data;
+
+      if (slot === 'A') {
+        if (itemName) {
+          setNewItemName(itemName);
+        }
+        if (totalPrice !== null && totalPrice > 0) {
+          setTagPriceA(totalPrice.toFixed(2));
+        }
+        const resolvedQtyCount = quantityCount && quantityCount > 0 ? quantityCount : 1;
+        setTagQtyCountA(String(resolvedQtyCount));
+
+        const resolvedAmt = unitAmount && unitAmount > 0 ? unitAmount : 16;
+        setTagUnitAmountA(String(resolvedAmt));
+
+        const resolvedType: ShelfTagUnitType = unitType || 'oz';
+        setTagUnitTypeA(resolvedType);
+
+        // Auto-populate the main grocery unit input as well
+        setNewItemUnit(formatStructuredUnitString(resolvedQtyCount, resolvedAmt, resolvedType));
+
+        if (totalPrice === null || unitAmount === null) {
+          setScanTagError('Tag unclear—enter price & weight manually');
+        } else {
+          setScanTagSuccessNote(
+            `Scanned shelf tag${itemName ? `: ${itemName}` : ''} ($${totalPrice.toFixed(2)}).`
+          );
+        }
+      } else {
+        if (itemName) {
+          setTagNameB(itemName);
+        }
+        if (totalPrice !== null && totalPrice > 0) {
+          setTagPriceB(totalPrice.toFixed(2));
+        }
+        setTagQtyCountB(String(quantityCount && quantityCount > 0 ? quantityCount : 1));
+        if (unitAmount !== null && unitAmount > 0) {
+          setTagUnitAmountB(String(unitAmount));
+        }
+        if (unitType) {
+          setTagUnitTypeB(unitType);
+        }
+        if (totalPrice === null || unitAmount === null) {
+          setScanTagError('Tag unclear—enter price & weight manually');
+        } else {
+          setScanTagSuccessNote(
+            `Scanned Comparison Tag B${itemName ? `: ${itemName}` : ''} ($${totalPrice.toFixed(2)}).`
+          );
+        }
+      }
+    } catch {
+      setScanTagError('Tag unclear—enter price & weight manually');
+    } finally {
+      if (slot === 'A') {
+        setIsScanningTagA(false);
+      } else {
+        setIsScanningTagB(false);
+      }
+    }
+  };
+
+  // Scan a shelf tag directly onto an existing grocery list row (or while editing a row)
+  const handleRowShelfTagScan = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    entry: CartEntry,
+    targetStore: StoreId
+  ) => {
+    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    if (!file) return;
+
+    setScanningRowItemId(entry.item.id);
+    setScanTagError(null);
+    setScanTagSuccessNote(null);
+
+    try {
+      const base64Jpeg = await compressImageToGrayscaleBase64(file, inputEl);
+      const result = await extractShelfTagViaRouter(
+        base64Jpeg,
+        getApiEndpoint('/api/scan-shelf-tag')
+      );
+
+      if (!result.ok || !result.data) {
+        setShowShelfNormalizer(true);
+        setScanTagError('Tag unclear—enter price & weight manually');
+        startEditingRow(entry);
+        return;
+      }
+
+      const { itemName, totalPrice, quantityCount, unitAmount, unitType } = result.data;
+      const resolvedQtyCount = quantityCount && quantityCount > 0 ? quantityCount : 1;
+      const resolvedAmt = unitAmount && unitAmount > 0 ? unitAmount : 16;
+      const resolvedType: ShelfTagUnitType = unitType || 'oz';
+      const structuredUnit =
+        unitAmount && unitType
+          ? formatStructuredUnitString(resolvedQtyCount, resolvedAmt, resolvedType)
+          : entry.item.unit;
+
+      // Sync to top normalizer as well
+      setShowShelfNormalizer(true);
+      setNewItemName(itemName || entry.item.name);
+      if (totalPrice !== null && totalPrice > 0) {
+        setTagPriceA(totalPrice.toFixed(2));
+      }
+      setTagQtyCountA(String(resolvedQtyCount));
+      setTagUnitAmountA(String(resolvedAmt));
+      setTagUnitTypeA(resolvedType);
+      setTagStoreA(targetStore);
+
+      if (totalPrice !== null && totalPrice > 0) {
+        const cleanPrice = Number(totalPrice.toFixed(2));
+        setCart((prev) =>
+          prev.map((c) => {
+            if (c.item.id !== entry.item.id) return c;
+            return {
+              ...c,
+              item: {
+                ...c.item,
+                name: itemName || c.item.name,
+                unit: structuredUnit,
+                prices: {
+                  ...c.item.prices,
+                  [targetStore]: {
+                    ...c.item.prices[targetStore],
+                    basePrice: cleanPrice,
+                    loyaltyPrice: cleanPrice,
+                    storeBrandPrice: cleanPrice,
+                    promoLabel: 'Scanned Tag',
+                  },
+                },
+              },
+            };
+          })
+        );
+        if (editingItemId === entry.item.id) {
+          setEditForm((f) => ({
+            ...f,
+            name: itemName || f.name,
+            unit: structuredUnit,
+            ...(targetStore === 'food_city' ? { foodCityPrice: cleanPrice.toFixed(2) } : {}),
+            ...(targetStore === 'food_lion' ? { foodLionPrice: cleanPrice.toFixed(2) } : {}),
+            ...(targetStore === 'walmart' ? { walmartPrice: cleanPrice.toFixed(2) } : {}),
+          }));
+        }
+        setPriceStatusMessage(
+          `Scanned shelf tag for ${itemName || entry.item.name}: $${cleanPrice.toFixed(2)} (${structuredUnit})`
+        );
+      } else {
+        setScanTagError('Tag unclear—enter price & weight manually');
+        startEditingRow(entry);
+      }
+    } catch {
+      setShowShelfNormalizer(true);
+      setScanTagError('Tag unclear—enter price & weight manually');
+      startEditingRow(entry);
+    } finally {
+      setScanningRowItemId(null);
+    }
+  };
+
+  // Add a normalized item (Slot A or Slot B) directly into the user's grocery comparison list with its exact shelf price & normalized unit string
+  const handleAddNormalizedSlotToList = (slot: 'A' | 'B') => {
+    const rawName =
+      slot === 'A'
+        ? newItemName.trim() || 'Scanned Shelf Item'
+        : tagNameB.trim() || 'Compared Shelf Item';
+    const priceVal = Math.max(
+      0.05,
+      parseFloat(slot === 'A' ? tagPriceA : tagPriceB) || 2.99
+    );
+    const qtyCountVal = Math.max(
+      1,
+      Math.round(parseFloat(slot === 'A' ? tagQtyCountA : tagQtyCountB) || 1)
+    );
+    const unitAmtVal = Math.max(
+      0.1,
+      parseFloat(slot === 'A' ? tagUnitAmountA : tagUnitAmountB) || 16
+    );
+    const unitTypeVal = slot === 'A' ? tagUnitTypeA : tagUnitTypeB;
+    const targetStore = slot === 'A' ? tagStoreA : tagStoreB;
+
+    const structuredUnit = formatStructuredUnitString(
+      qtyCountVal,
+      unitAmtVal,
+      unitTypeVal
+    );
+    const baseline = estimateRealisticItemPrices(
+      rawName,
+      structuredUnit,
+      newItemCategory
+    );
+
+    // Override the scanned store's price with the exact shelf tag price
+    const updatedPrices = {
+      ...baseline.prices,
+      [targetStore]: {
+        ...baseline.prices[targetStore],
+        basePrice: Number(priceVal.toFixed(2)),
+        loyaltyPrice: Number(priceVal.toFixed(2)),
+        storeBrandPrice: Number(priceVal.toFixed(2)),
+        promoLabel: 'Scanned Tag',
+      },
+    };
+
+    const createdItem: GroceryCatalogItem = {
+      ...baseline,
+      id: `scanned-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      name: rawName,
+      unit: structuredUnit,
+      category: newItemCategory,
+      prices: updatedPrices,
+    };
+
+    setCatalogItems((prev) => [createdItem, ...prev]);
+    addCatalogItemToCart(createdItem, Math.max(1, newItemQty));
+    if (slot === 'A') {
+      setNewItemName('');
+    }
+    setScanTagSuccessNote(
+      `Added "${rawName}" (${structuredUnit} @ $${priceVal.toFixed(2)}) to your grocery list.`
+    );
   };
 
   // Add single item (checks catalog match first, otherwise calls AI estimator with instant local fallback)
@@ -1250,15 +1638,47 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Zone 3: 1 Primary Action Button */}
-          <div className="flex items-center shrink-0">
+          {/* Zone 3: Primary Action Buttons (Scan Shelf Tag + Paste/Edit List) */}
+          <div className="flex items-center gap-2 shrink-0">
+            <label
+              onClick={() => {
+                setActiveSection('comparator');
+                setShowShelfNormalizer(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Scan a grocery shelf tag with your camera to extract price & weight and normalize $/oz or $/fl oz"
+            >
+              <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={(e) => {
+                  setActiveSection('comparator');
+                  handleShelfTagFileChange(e, 'A');
+                }}
+                className="sr-only"
+                aria-label="Scan Shelf Tag"
+              />
+              {isScanningTagA ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Scanning Tag...</span>
+                </>
+              ) : (
+                <>
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Scan Shelf Tag</span>
+                </>
+              )}
+            </label>
+
             <button
               type="button"
               onClick={() => {
                 setActiveSection('comparator');
                 setShowBulkPastePanel((v) => !v);
               }}
-              className="px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="hidden sm:inline-flex px-3.5 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               {showBulkPastePanel ? 'Close List Importer' : 'Paste / Edit Full List'}
             </button>
@@ -1467,6 +1887,28 @@ export default function App() {
             {tab.label}
           </button>
         ))}
+
+        <label
+          onClick={() => {
+            setActiveSection('comparator');
+            setShowShelfNormalizer(true);
+          }}
+          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-300 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <input
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={(e) => {
+              setActiveSection('comparator');
+              handleShelfTagFileChange(e, 'A');
+            }}
+            className="sr-only"
+            aria-label="Scan Shelf Tag Mobile"
+          />
+          <Camera className="w-3.5 h-3.5 text-emerald-700" />
+          <span>Scan Tag</span>
+        </label>
       </div>
 
       {/* Main Content Container */}
@@ -1566,12 +2008,51 @@ export default function App() {
                       <span>Build & Edit Your Grocery List</span>
                     </h2>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Add items one-by-one, paste a multi-line shopping list, or click any row’s{' '}
-                      <span className="font-medium text-slate-700">Edit</span> button below to customize quantities, sizes, or shelf prices.
+                      Tap <span className="font-semibold text-emerald-800">Scan Tag</span> to photograph any shelf tag & normalize unit price ($/oz, $/lb, $/fl oz), or add items below.
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label
+                      onClick={() => setShowShelfNormalizer(true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      title="Scan a retail shelf tag to extract price & weight and normalize $/oz or $/fl oz"
+                    >
+                      <input
+                        ref={fileInputRefA}
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        onChange={(e) => handleShelfTagFileChange(e, 'A')}
+                        className="sr-only"
+                        aria-label="Scan Shelf Tag"
+                      />
+                      {isScanningTagA ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Scanning Tag...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Camera className="w-3.5 h-3.5" />
+                          <span>Scan Tag</span>
+                        </>
+                      )}
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowShelfNormalizer((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                        showShelfNormalizer
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Scale className="w-3.5 h-3.5" />
+                      <span>{showShelfNormalizer ? 'Hide Unit Normalizer' : 'Unit Normalizer'}</span>
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => setShowBulkPastePanel((v) => !v)}
@@ -1656,6 +2137,467 @@ export default function App() {
                     </button>
                   </div>
                 </form>
+
+                {/* LIGHTWEIGHT 'SCAN SHELF TAG' UNIT-PRICE NORMALIZER & SIDE-BY-SIDE COMPARATOR */}
+                {showShelfNormalizer && (
+                  <div className="pt-3 border-t border-slate-200 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Scale className="w-4 h-4 text-emerald-700" />
+                        <span className="text-xs font-bold text-slate-900">
+                          Scan Shelf Tag · Unit-Price Normalizer ($/oz · $/lb · $/fl oz · $/ea)
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowSideBySideCompare((v) => !v)}
+                          className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors ${
+                            showSideBySideCompare
+                              ? 'bg-emerald-700 text-white border-emerald-700'
+                              : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                          }`}
+                        >
+                          {showSideBySideCompare
+                            ? 'Comparing 2 Packages Side-by-Side'
+                            : '+ Compare 2nd Package / Tag'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowShelfNormalizer(false)}
+                          className="text-xs text-slate-500 hover:text-slate-800 inline-flex items-center gap-1"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Minimize</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Inline Manual Fallback Warning if Scan Times Out or Fails */}
+                    {scanTagError && (
+                      <div
+                        role="status"
+                        className="px-3 py-2 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-lg flex items-center justify-between gap-2"
+                      >
+                        <span>{scanTagError}</span>
+                        <button
+                          type="button"
+                          onClick={() => setScanTagError(null)}
+                          className="text-amber-700 hover:text-amber-950"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+
+                    {scanTagSuccessNote && !scanTagError && (
+                      <div className="px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50/70 border border-emerald-200 rounded-lg">
+                        {scanTagSuccessNote}
+                      </div>
+                    )}
+
+                    <div
+                      className={`grid grid-cols-1 ${
+                        showSideBySideCompare ? 'md:grid-cols-2' : ''
+                      } gap-3`}
+                    >
+                      {/* ITEM A CARD (Primary Shelf Tag / Manual Normalizer) */}
+                      <div
+                        className={`p-3.5 rounded-lg border transition-colors space-y-3 ${
+                          showSideBySideCompare &&
+                          sideBySideComparison.compatible &&
+                          sideBySideComparison.winnerIndex === 0
+                            ? 'bg-emerald-50/40 border-emerald-400'
+                            : 'bg-slate-50/70 border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-slate-900">
+                              {showSideBySideCompare ? 'Package A' : 'Shelf Tag & Package Inputs'}
+                            </span>
+                            {showSideBySideCompare &&
+                              sideBySideComparison.compatible &&
+                              sideBySideComparison.winnerIndex === 0 && (
+                                <span className="text-xs font-bold text-emerald-700">
+                                  Best Value · Save {sideBySideComparison.percentSaved}%
+                                </span>
+                              )}
+                          </div>
+
+                          <label className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer">
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="environment"
+                              onChange={(e) => handleShelfTagFileChange(e, 'A')}
+                              className="sr-only"
+                              aria-label="Scan Tag A"
+                            />
+                            {isScanningTagA ? (
+                              <>
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                <span>Scanning...</span>
+                              </>
+                            ) : (
+                              <>
+                                <Camera className="w-3 h-3" />
+                                <span>Scan Tag</span>
+                              </>
+                            )}
+                          </label>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                          <div className="col-span-2">
+                            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                              Item Name
+                            </label>
+                            <input
+                              type="text"
+                              value={newItemName}
+                              onChange={(e) => setNewItemName(e.target.value)}
+                              placeholder="e.g. Cheerios / Soda"
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                              Store
+                            </label>
+                            <select
+                              value={tagStoreA}
+                              onChange={(e) => setTagStoreA(e.target.value as StoreId)}
+                              className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                            >
+                              <option value="walmart">Walmart</option>
+                              <option value="food_lion">Food Lion</option>
+                              <option value="food_city">Food City</option>
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                              Tag Price ($)
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0.01"
+                              value={tagPriceA}
+                              onChange={(e) => setTagPriceA(e.target.value)}
+                              placeholder="3.99"
+                              className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                              Pack Count
+                            </label>
+                            <input
+                              type="number"
+                              step="1"
+                              min="1"
+                              value={tagQtyCountA}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setTagQtyCountA(val);
+                                setNewItemUnit(
+                                  formatStructuredUnitString(
+                                    parseFloat(val) || 1,
+                                    parseFloat(tagUnitAmountA) || 1,
+                                    tagUnitTypeA
+                                  )
+                                );
+                              }}
+                              placeholder="1"
+                              title="1 for single package, or e.g. 12 for a 12-pack of cans"
+                              className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                              Unit Size & Type
+                            </label>
+                            <div className="flex gap-1">
+                              <input
+                                type="number"
+                                step="any"
+                                min="0.01"
+                                value={tagUnitAmountA}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setTagUnitAmountA(val);
+                                  setNewItemUnit(
+                                    formatStructuredUnitString(
+                                      parseFloat(tagQtyCountA) || 1,
+                                      parseFloat(val) || 1,
+                                      tagUnitTypeA
+                                    )
+                                  );
+                                }}
+                                placeholder="16"
+                                className="w-14 px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                              />
+                              <select
+                                value={tagUnitTypeA}
+                                onChange={(e) => {
+                                  const u = e.target.value as ShelfTagUnitType;
+                                  setTagUnitTypeA(u);
+                                  setNewItemUnit(
+                                    formatStructuredUnitString(
+                                      parseFloat(tagQtyCountA) || 1,
+                                      parseFloat(tagUnitAmountA) || 1,
+                                      u
+                                    )
+                                  );
+                                }}
+                                className="flex-1 px-1.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                              >
+                                <optgroup label="Solid Weight">
+                                  <option value="oz">oz</option>
+                                  <option value="lb">lb</option>
+                                  <option value="g">g</option>
+                                  <option value="kg">kg</option>
+                                </optgroup>
+                                <optgroup label="Liquid Volume">
+                                  <option value="fl_oz">fl_oz</option>
+                                  <option value="gal">gal</option>
+                                  <option value="qt">qt</option>
+                                  <option value="pt">pt</option>
+                                  <option value="l">l</option>
+                                  <option value="ml">ml</option>
+                                </optgroup>
+                                <optgroup label="Count">
+                                  <option value="each">each</option>
+                                </optgroup>
+                              </select>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Normalized Output Bar for Slot A */}
+                        <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-baseline gap-2">
+                            <span className="text-xs text-slate-500">Normalized Unit Price:</span>
+                            <span className="text-sm font-bold font-mono tabular-nums text-slate-900">
+                              {normalizedSlotA.formattedPrimary}
+                            </span>
+                            {normalizedSlotA.formattedPerPound && (
+                              <span className="text-xs font-mono tabular-nums text-slate-600">
+                                ({normalizedSlotA.formattedPerPound})
+                              </span>
+                            )}
+                            {normalizedSlotA.summarySpec && (
+                              <span className="text-[11px] text-slate-500">
+                                · {normalizedSlotA.summarySpec}
+                              </span>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={!normalizedSlotA.isValid}
+                            onClick={() => handleAddNormalizedSlotToList('A')}
+                            className="inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-md transition-colors"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add to List</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* ITEM B CARD (Side-by-Side Comparison Slot) */}
+                      {showSideBySideCompare && (
+                        <div
+                          className={`p-3.5 rounded-lg border transition-colors space-y-3 ${
+                            sideBySideComparison.compatible &&
+                            sideBySideComparison.winnerIndex === 1
+                              ? 'bg-emerald-50/40 border-emerald-400'
+                              : 'bg-slate-50/70 border-slate-200'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-bold text-slate-900">
+                                Package B (Compare)
+                              </span>
+                              {sideBySideComparison.compatible &&
+                                sideBySideComparison.winnerIndex === 1 && (
+                                  <span className="text-xs font-bold text-emerald-700">
+                                    Best Value · Save {sideBySideComparison.percentSaved}%
+                                  </span>
+                                )}
+                            </div>
+
+                            <label className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer">
+                              <input
+                                ref={fileInputRefB}
+                                type="file"
+                                accept="image/*"
+                                capture="environment"
+                                onChange={(e) => handleShelfTagFileChange(e, 'B')}
+                                className="sr-only"
+                                aria-label="Scan Tag B"
+                              />
+                              {isScanningTagB ? (
+                                <>
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                  <span>Scanning...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Camera className="w-3 h-3" />
+                                  <span>Scan Tag B</span>
+                                </>
+                              )}
+                            </label>
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                            <div className="col-span-2">
+                              <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                                Item B Name
+                              </label>
+                              <input
+                                type="text"
+                                value={tagNameB}
+                                onChange={(e) => setTagNameB(e.target.value)}
+                                placeholder="Competing size/brand"
+                                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                                Store
+                              </label>
+                              <select
+                                value={tagStoreB}
+                                onChange={(e) => setTagStoreB(e.target.value as StoreId)}
+                                className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                              >
+                                <option value="food_lion">Food Lion</option>
+                                <option value="food_city">Food City</option>
+                                <option value="walmart">Walmart</option>
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                                Tag Price ($)
+                              </label>
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0.01"
+                                value={tagPriceB}
+                                onChange={(e) => setTagPriceB(e.target.value)}
+                                placeholder="5.49"
+                                className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                                Pack Count
+                              </label>
+                              <input
+                                type="number"
+                                step="1"
+                                min="1"
+                                value={tagQtyCountB}
+                                onChange={(e) => setTagQtyCountB(e.target.value)}
+                                placeholder="1"
+                                className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                                Unit Size & Type
+                              </label>
+                              <div className="flex gap-1">
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="0.01"
+                                  value={tagUnitAmountB}
+                                  onChange={(e) => setTagUnitAmountB(e.target.value)}
+                                  placeholder="32"
+                                  className="w-14 px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                                />
+                                <select
+                                  value={tagUnitTypeB}
+                                  onChange={(e) =>
+                                    setTagUnitTypeB(e.target.value as ShelfTagUnitType)
+                                  }
+                                  className="flex-1 px-1.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                                >
+                                  <optgroup label="Solid Weight">
+                                    <option value="oz">oz</option>
+                                    <option value="lb">lb</option>
+                                    <option value="g">g</option>
+                                    <option value="kg">kg</option>
+                                  </optgroup>
+                                  <optgroup label="Liquid Volume">
+                                    <option value="fl_oz">fl_oz</option>
+                                    <option value="gal">gal</option>
+                                    <option value="qt">qt</option>
+                                    <option value="pt">pt</option>
+                                    <option value="l">l</option>
+                                    <option value="ml">ml</option>
+                                  </optgroup>
+                                  <optgroup label="Count">
+                                    <option value="each">each</option>
+                                  </optgroup>
+                                </select>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Normalized Output Bar for Slot B */}
+                          <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-baseline gap-2">
+                              <span className="text-xs text-slate-500">Normalized Unit Price:</span>
+                              <span className="text-sm font-bold font-mono tabular-nums text-slate-900">
+                                {normalizedSlotB.formattedPrimary}
+                              </span>
+                              {normalizedSlotB.formattedPerPound && (
+                                <span className="text-xs font-mono tabular-nums text-slate-600">
+                                  ({normalizedSlotB.formattedPerPound})
+                                </span>
+                              )}
+                              {normalizedSlotB.summarySpec && (
+                                <span className="text-[11px] text-slate-500">
+                                  · {normalizedSlotB.summarySpec}
+                                </span>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={!normalizedSlotB.isValid}
+                              onClick={() => handleAddNormalizedSlotToList('B')}
+                              className="inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-md transition-colors"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Add to List</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {showSideBySideCompare && !sideBySideComparison.compatible && sideBySideComparison.reason && (
+                      <p className="text-xs text-amber-700">{sideBySideComparison.reason}</p>
+                    )}
+                  </div>
+                )}
 
                 {/* Instant Catalog Autocomplete Suggestions */}
                 {quickSuggestions.length > 0 && (
@@ -1877,26 +2819,54 @@ export default function App() {
                     )}
                   </div>
 
-                  {cart.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={isRefreshingPrices}
-                      onClick={handleRefreshAllCartPrices}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label
+                      onClick={() => setShowShelfNormalizer(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      title="Scan a retail shelf tag to extract price & weight and normalize $/oz or $/fl oz"
                     >
-                      {isRefreshingPrices ? (
+                      <input
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        onChange={(e) => handleShelfTagFileChange(e, 'A')}
+                        className="sr-only"
+                        aria-label="Scan Shelf Tag from Table Header"
+                      />
+                      {isScanningTagA ? (
                         <>
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>Refreshing Prices...</span>
+                          <span>Scanning...</span>
                         </>
                       ) : (
                         <>
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          <span>Refresh Store Prices</span>
+                          <Camera className="w-3.5 h-3.5" />
+                          <span>Scan Tag</span>
                         </>
                       )}
-                    </button>
-                  )}
+                    </label>
+
+                    {cart.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={isRefreshingPrices}
+                        onClick={handleRefreshAllCartPrices}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                      >
+                        {isRefreshingPrices ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>Refreshing Prices...</span>
+                          </>
+                        ) : (
+                          <>
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Refresh Store Prices</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {cart.length === 0 ? (
@@ -1940,7 +2910,7 @@ export default function App() {
                               ? `Winner (${pricingAnalysis.cheapestSingleStore.meta.shortName})`
                               : 'Assigned Store'}
                           </th>
-                          <th className="py-3 pl-2 pr-5 text-right">Edit</th>
+                          <th className="py-3 pl-2 pr-5 text-right">Scan / Edit</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 text-sm">
@@ -1962,18 +2932,44 @@ export default function App() {
                               <tr key={item.id} className="bg-emerald-50/40">
                                 <td colSpan={8} className="p-4">
                                   <div className="space-y-3">
-                                    <div className="flex items-center justify-between">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
                                       <span className="text-xs font-bold text-slate-900">
                                         Editing List Item: {item.name}
                                       </span>
-                                      <button
-                                        type="button"
-                                        onClick={() => setEditingItemId(null)}
-                                        className="text-xs text-slate-500 hover:text-slate-800 inline-flex items-center gap-1"
-                                      >
-                                        <X className="w-3.5 h-3.5" />
-                                        Cancel
-                                      </button>
+                                      <div className="flex items-center gap-2">
+                                        <label className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer">
+                                          <input
+                                            type="file"
+                                            accept="image/*"
+                                            capture="environment"
+                                            onChange={(e) =>
+                                              handleRowShelfTagScan(
+                                                e,
+                                                {
+                                                  item,
+                                                  qty,
+                                                  pinnedStore: row.pinnedStore,
+                                                  checked,
+                                                },
+                                                chosenStore
+                                              )
+                                            }
+                                            className="sr-only"
+                                            aria-label={`Scan shelf tag for ${item.name}`}
+                                          />
+                                          <Camera className="w-3.5 h-3.5" />
+                                          <span>Scan Shelf Tag</span>
+                                        </label>
+
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingItemId(null)}
+                                          className="text-xs text-slate-500 hover:text-slate-800 inline-flex items-center gap-1"
+                                        >
+                                          <X className="w-3.5 h-3.5" />
+                                          Cancel
+                                        </button>
+                                      </div>
                                     </div>
 
                                     <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
@@ -2156,21 +3152,41 @@ export default function App() {
                                 </button>
                               </td>
 
-                              {/* Item Info */}
+                              {/* Item Info + Normalized Unit Price + Category Best Value Badge */}
                               <td className="py-3 px-2">
-                                <div
-                                  className={`font-medium text-slate-900 ${
-                                    checked ? 'line-through text-slate-500' : ''
-                                  }`}
-                                >
-                                  {useStoreBrands
-                                    ? item.prices[chosenStore].storeBrandName
-                                    : item.name}
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span
+                                    className={`font-medium text-slate-900 ${
+                                      checked ? 'line-through text-slate-500' : ''
+                                    }`}
+                                  >
+                                    {useStoreBrands
+                                      ? item.prices[chosenStore].storeBrandName
+                                      : item.name}
+                                  </span>
+                                  {row.isCategoryBestValue && (
+                                    <span className="text-[11px] font-bold text-emerald-700">
+                                      Best Value · Save {row.categorySavedPct}%
+                                    </span>
+                                  )}
                                 </div>
-                                <div className="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
+                                <div className="text-xs text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
                                   <span>{item.category}</span>
                                   <span aria-hidden="true">·</span>
                                   <span>{item.unit}</span>
+                                  {row.normalizedUnit.isValid && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono font-semibold text-slate-700">
+                                        {row.normalizedUnit.formattedPrimary}
+                                      </span>
+                                      {row.normalizedUnit.formattedPerPound && (
+                                        <span className="font-mono text-slate-500">
+                                          ({row.normalizedUnit.formattedPerPound})
+                                        </span>
+                                      )}
+                                    </>
+                                  )}
                                 </div>
                               </td>
 
@@ -2292,9 +3308,38 @@ export default function App() {
                                 )}
                               </td>
 
-                              {/* Row Edit & Delete Actions */}
+                              {/* Row Scan, Edit & Delete Actions */}
                               <td className="py-3 pl-2 pr-5 text-right">
                                 <div className="inline-flex items-center justify-end gap-1">
+                                  <label
+                                    title={`Scan shelf tag for ${item.name}`}
+                                    className="p-1.5 text-emerald-700 hover:text-emerald-900 hover:bg-emerald-50 rounded-md transition-colors cursor-pointer"
+                                  >
+                                    <input
+                                      type="file"
+                                      accept="image/*"
+                                      capture="environment"
+                                      onChange={(e) =>
+                                        handleRowShelfTagScan(
+                                          e,
+                                          {
+                                            item,
+                                            qty,
+                                            pinnedStore: row.pinnedStore,
+                                            checked,
+                                          },
+                                          chosenStore
+                                        )
+                                      }
+                                      className="sr-only"
+                                      aria-label={`Scan shelf tag for ${item.name}`}
+                                    />
+                                    {scanningRowItemId === item.id ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Camera className="w-3.5 h-3.5" />
+                                    )}
+                                  </label>
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -2833,111 +3878,174 @@ export default function App() {
 
             {/* 3-Column Catalog Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-              {filteredCatalog.map((item) => {
-                const inCart = cart.find((c) => c.item.id === item.id);
-                const fcP = getEffectiveUnitPrice(item, 'food_city');
-                const flP = getEffectiveUnitPrice(item, 'food_lion');
-                const wmP = getEffectiveUnitPrice(item, 'walmart');
-                const minP = Math.min(fcP, flP, wmP);
+              {(() => {
+                // Compute normalized unit rates & category Best Value across filteredCatalog
+                const catalogWithNorm = filteredCatalog.map((item) => {
+                  const fcP = getEffectiveUnitPrice(item, 'food_city');
+                  const flP = getEffectiveUnitPrice(item, 'food_lion');
+                  const wmP = getEffectiveUnitPrice(item, 'walmart');
+                  const minP = Math.min(fcP, flP, wmP);
+                  const pkg = parseCatalogUnitString(item.unit, item.category);
+                  const norm = normalizeShelfTagPrice({
+                    totalPrice: minP,
+                    quantityCount: pkg.quantityCount,
+                    unitAmount: pkg.unitAmount,
+                    unitType: pkg.unitType,
+                  });
+                  return { item, fcP, flP, wmP, minP, norm };
+                });
 
-                return (
-                  <div
-                    key={item.id}
-                    className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="text-xs text-slate-500 flex items-center gap-1.5">
-                        <span>{item.category}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{item.unit}</span>
-                      </div>
-                      <h3 className="text-base font-semibold text-slate-900 mt-1">
-                        {useStoreBrands
-                          ? item.prices.walmart.storeBrandName
-                          : item.name}
-                      </h3>
+                const catStats = new Map<
+                  string,
+                  { minRate: number; maxRate: number; count: number; winnerId: string }
+                >();
 
-                      <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-3 gap-2 text-xs font-mono tabular-nums">
-                        <div
-                          className={`p-2 rounded-lg border ${
-                            fcP === minP
-                              ? 'bg-emerald-50/60 border-emerald-300 text-emerald-900 font-semibold'
-                              : 'bg-slate-50 border-slate-200/70 text-slate-700'
-                          }`}
-                        >
-                          <div className="font-sans text-[11px] text-slate-500">
-                            Food City
+                catalogWithNorm.forEach(({ item, norm }) => {
+                  if (!norm.isValid) return;
+                  const key = `${item.category}::${norm.family}`;
+                  const existing = catStats.get(key);
+                  if (!existing) {
+                    catStats.set(key, {
+                      minRate: norm.primaryRate,
+                      maxRate: norm.primaryRate,
+                      count: 1,
+                      winnerId: item.id,
+                    });
+                  } else {
+                    existing.count += 1;
+                    if (norm.primaryRate < existing.minRate) {
+                      existing.minRate = norm.primaryRate;
+                      existing.winnerId = item.id;
+                    }
+                    if (norm.primaryRate > existing.maxRate) {
+                      existing.maxRate = norm.primaryRate;
+                    }
+                  }
+                });
+
+                return catalogWithNorm.map(({ item, fcP, flP, wmP, minP, norm }) => {
+                  const inCart = cart.find((c) => c.item.id === item.id);
+                  const key = `${item.category}::${norm.family}`;
+                  const st = catStats.get(key);
+                  const isBestValue =
+                    Boolean(st && st.count >= 2 && st.winnerId === item.id && st.maxRate > st.minRate);
+                  const savedPct =
+                    st && isBestValue
+                      ? Number((((st.maxRate - st.minRate) / st.maxRate) * 100).toFixed(1))
+                      : 0;
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between"
+                    >
+                      <div>
+                        <div className="text-xs text-slate-500 flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <span>{item.category}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{item.unit}</span>
                           </div>
-                          <div className="mt-0.5">${fcP.toFixed(2)}</div>
+                          {isBestValue && (
+                            <span className="font-bold text-emerald-700">
+                              Best Value · Save {savedPct}%
+                            </span>
+                          )}
                         </div>
-
-                        <div
-                          className={`p-2 rounded-lg border ${
-                            flP === minP
-                              ? 'bg-emerald-50/60 border-emerald-300 text-emerald-900 font-semibold'
-                              : 'bg-slate-50 border-slate-200/70 text-slate-700'
-                          }`}
-                        >
-                          <div className="font-sans text-[11px] text-slate-500">
-                            Food Lion
+                        <h3 className="text-base font-semibold text-slate-900 mt-1">
+                          {useStoreBrands
+                            ? item.prices.walmart.storeBrandName
+                            : item.name}
+                        </h3>
+                        {norm.isValid && (
+                          <div className="text-xs font-mono text-slate-600 mt-1">
+                            Normalized: <strong className="text-slate-900">{norm.formattedPrimary}</strong>
+                            {norm.formattedPerPound ? ` (${norm.formattedPerPound})` : ''}
                           </div>
-                          <div className="mt-0.5">${flP.toFixed(2)}</div>
-                        </div>
+                        )}
 
-                        <div
-                          className={`p-2 rounded-lg border ${
-                            wmP === minP
-                              ? 'bg-emerald-50/60 border-emerald-300 text-emerald-900 font-semibold'
-                              : 'bg-slate-50 border-slate-200/70 text-slate-700'
-                          }`}
-                        >
-                          <div className="font-sans text-[11px] text-slate-500">
-                            Walmart
-                          </div>
-                          <div className="mt-0.5">${wmP.toFixed(2)}</div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
-                      <span className="text-xs text-slate-500">
-                        Lowest: <strong className="font-mono text-slate-900">${minP.toFixed(2)}</strong>
-                      </span>
-
-                      {inCart ? (
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => updateQty(item.id, -1)}
-                            className="w-7 h-7 rounded-lg border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-100"
+                        <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-3 gap-2 text-xs font-mono tabular-nums">
+                          <div
+                            className={`p-2 rounded-lg border ${
+                              fcP === minP
+                                ? 'bg-emerald-50/60 border-emerald-300 text-emerald-900 font-semibold'
+                                : 'bg-slate-50 border-slate-200/70 text-slate-700'
+                            }`}
                           >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                          <span className="px-2 font-mono text-xs font-semibold text-emerald-800">
-                            {inCart.qty} in list
-                          </span>
+                            <div className="font-sans text-[11px] text-slate-500">
+                              Food City
+                            </div>
+                            <div className="mt-0.5">${fcP.toFixed(2)}</div>
+                          </div>
+
+                          <div
+                            className={`p-2 rounded-lg border ${
+                              flP === minP
+                                ? 'bg-emerald-50/60 border-emerald-300 text-emerald-900 font-semibold'
+                                : 'bg-slate-50 border-slate-200/70 text-slate-700'
+                            }`}
+                          >
+                            <div className="font-sans text-[11px] text-slate-500">
+                              Food Lion
+                            </div>
+                            <div className="mt-0.5">${flP.toFixed(2)}</div>
+                          </div>
+
+                          <div
+                            className={`p-2 rounded-lg border ${
+                              wmP === minP
+                                ? 'bg-emerald-50/60 border-emerald-300 text-emerald-900 font-semibold'
+                                : 'bg-slate-50 border-slate-200/70 text-slate-700'
+                            }`}
+                          >
+                            <div className="font-sans text-[11px] text-slate-500">
+                              Walmart
+                            </div>
+                            <div className="mt-0.5">${wmP.toFixed(2)}</div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
+                        <span className="text-xs text-slate-500">
+                          Lowest: <strong className="font-mono text-slate-900">${minP.toFixed(2)}</strong>
+                        </span>
+
+                        {inCart ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => updateQty(item.id, -1)}
+                              className="w-7 h-7 rounded-lg border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-100"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="px-2 font-mono text-xs font-semibold text-emerald-800">
+                              {inCart.qty} in list
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => updateQty(item.id, 1)}
+                              className="w-7 h-7 rounded-lg border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-100"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
                           <button
                             type="button"
-                            onClick={() => updateQty(item.id, 1)}
-                            className="w-7 h-7 rounded-lg border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-100"
+                            onClick={() => addCatalogItemToCart(item, 1)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
                           >
                             <Plus className="w-3.5 h-3.5" />
+                            Add to List
                           </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => addCatalogItemToCart(item, 1)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          Add to List
-                        </button>
-                      )}
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                });
+              })()}
             </div>
           </section>
         )}

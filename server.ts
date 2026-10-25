@@ -379,6 +379,87 @@ ${JSON.stringify(items)}`,
   }
 });
 
+// 2d. Strict Shelf Tag OCR Extraction (Zero AI Math — extracts raw shelf tag & package numbers only)
+app.post('/api/scan-shelf-tag', async (req, res) => {
+  try {
+    const { imageBase64 } = req.body;
+    if (!imageBase64 || typeof imageBase64 !== 'string') {
+      return res.status(400).json({ error: 'Base64 image data is required.' });
+    }
+
+    const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+
+    const systemInstruction = `You are a strict optical retail shelf-tag and grocery package number extractor.
+Extract ONLY raw shelf tag and package numbers from the image into this exact JSON schema:
+{
+  "itemName": string | null,
+  "totalPrice": number | null,
+  "quantityCount": number | null,
+  "unitAmount": number | null,
+  "unitType": "oz" | "lb" | "g" | "kg" | "fl_oz" | "ml" | "l" | "gal" | "qt" | "pt" | "each" | null
+}
+Rules:
+1. Do NOT perform any unit-price division or math. Extract only the raw numbers printed on the tag or package.
+2. If a package is a multi-pack like "12 cans of 12 fl oz", set quantityCount: 12, unitAmount: 12, unitType: "fl_oz". For a single package, set quantityCount: 1.
+3. Map weight units to "oz", "lb", "g", or "kg"; liquid volume units to "fl_oz", "ml", "l", "gal", "qt", or "pt"; and count/rolls/packs to "each".
+4. If any field cannot be read clearly from the image, return null for that field.`;
+
+    const ai = getAiClient();
+    const response = await generateWithFallback(ai, 'gemini-3.8-flash', {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              inlineData: {
+                mimeType: 'image/jpeg',
+                data: cleanBase64,
+              },
+            },
+            {
+              text: 'Extract the raw shelf tag item name, total price, quantityCount, unitAmount, and unitType into JSON.',
+            },
+          ],
+        },
+      ],
+      config: {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            itemName: { type: Type.STRING, nullable: true },
+            totalPrice: { type: Type.NUMBER, nullable: true },
+            quantityCount: { type: Type.NUMBER, nullable: true },
+            unitAmount: { type: Type.NUMBER, nullable: true },
+            unitType: {
+              type: Type.STRING,
+              nullable: true,
+              enum: ['oz', 'lb', 'g', 'kg', 'fl_oz', 'ml', 'l', 'gal', 'qt', 'pt', 'each'],
+            },
+          },
+          required: ['itemName', 'totalPrice', 'quantityCount', 'unitAmount', 'unitType'],
+        },
+      },
+    });
+
+    const rawText = response.text?.trim() || '{}';
+    const parsed = JSON.parse(rawText);
+    res.json({
+      itemName: parsed.itemName ?? null,
+      totalPrice: typeof parsed.totalPrice === 'number' ? parsed.totalPrice : null,
+      quantityCount: typeof parsed.quantityCount === 'number' ? parsed.quantityCount : 1,
+      unitAmount: typeof parsed.unitAmount === 'number' ? parsed.unitAmount : null,
+      unitType: parsed.unitType ?? null,
+    });
+  } catch (error: any) {
+    console.error('Shelf Tag OCR Error:', error);
+    res.status(500).json({
+      error: 'Tag unclear—enter price & weight manually',
+    });
+  }
+});
+
 // 3. High-Quality Image Generation Endpoint using gemini-3-pro-image-preview with 1K, 2K, 4K size support
 app.post('/api/generate-image', async (req, res) => {
   try {
