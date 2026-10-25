@@ -119,6 +119,60 @@ export async function compressImageToGrayscaleBase64(
 }
 
 /**
+ * Zero-Storage Live Camera Frame Capture:
+ * Captures the current frame from a live HTML5 <video> stream onto an off-screen
+ * HTML5 <canvas>, resizes to max width 800px, converts to high-contrast grayscale,
+ * exports as base64 JPEG (0.7 quality), and immediately wipes the canvas from RAM.
+ */
+export function compressVideoFrameToGrayscaleBase64(
+  videoEl: HTMLVideoElement
+): string {
+  const canvas = document.createElement('canvas');
+  try {
+    const MAX_WIDTH = 800;
+    const origW = videoEl.videoWidth || videoEl.clientWidth || 800;
+    const origH = videoEl.videoHeight || videoEl.clientHeight || 600;
+    const scale = origW > MAX_WIDTH ? MAX_WIDTH / origW : 1;
+    const targetW = Math.max(1, Math.round(origW * scale));
+    const targetH = Math.max(1, Math.round(origH * scale));
+
+    canvas.width = targetW;
+    canvas.height = targetH;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas context unavailable');
+    }
+
+    ctx.drawImage(videoEl, 0, 0, targetW, targetH);
+
+    // High-contrast grayscale normalization
+    const imageData = ctx.getImageData(0, 0, targetW, targetH);
+    const data = imageData.data;
+    const contrast = 1.35;
+    const intercept = 128 * (1 - contrast);
+
+    for (let i = 0; i < data.length; i += 4) {
+      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      const boosted = Math.max(0, Math.min(255, Math.round(lum * contrast + intercept)));
+      data[i] = boosted;
+      data[i + 1] = boosted;
+      data[i + 2] = boosted;
+    }
+    ctx.putImageData(imageData, 0, 0);
+
+    const base64DataUrl = canvas.toDataURL('image/jpeg', 0.7);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    canvas.width = 0;
+    canvas.height = 0;
+    return base64DataUrl;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+/**
  * Sends the compressed grayscale base64 JPEG through our AI endpoint with a strict
  * 8-second AbortController timeout and sanitizes the response into ExtractedShelfTag.
  */

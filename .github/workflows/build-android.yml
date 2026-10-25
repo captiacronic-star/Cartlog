@@ -48,6 +48,11 @@ jobs:
           if [ ! -d android ]; then
             npx cap add android
           fi
+          # Ensure AndroidManifest.xml includes CAMERA permission so WebRTC camera and capture="environment" open the camera instead of only Google Photos
+          MANIFEST_FILE="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST_FILE" ] && ! grep -q "android.permission.CAMERA" "$MANIFEST_FILE"; then
+            sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <application|' "$MANIFEST_FILE"
+          fi
           npx cap sync android
 
       - name: Build standalone debug APK with Gradle

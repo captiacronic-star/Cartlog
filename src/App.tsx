@@ -49,6 +49,7 @@ import {
 } from './utils/unitNormalizer';
 import {
   compressImageToGrayscaleBase64,
+  compressVideoFrameToGrayscaleBase64,
   extractShelfTagViaRouter,
 } from './utils/aiRouter';
 import ChatbotDrawer from './components/ChatbotDrawer';
@@ -151,6 +152,16 @@ export default function App() {
   const [scanningRowItemId, setScanningRowItemId] = useState<string | null>(null);
   const [scanTagError, setScanTagError] = useState<string | null>(null);
   const [scanTagSuccessNote, setScanTagSuccessNote] = useState<string | null>(null);
+
+  // Live In-App Rear Camera Stream State (prevents Android from opening Google Photos picker)
+  const [activeCameraTarget, setActiveCameraTarget] = useState<
+    | { mode: 'slot'; slot: 'A' | 'B' }
+    | { mode: 'row'; entry: CartEntry; store: StoreId }
+    | null
+  >(null);
+  const [cameraStreamError, setCameraStreamError] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
 
   // Slot A (Primary Scanned / Active Item synced with Quick Add inputs)
   const [tagStoreA, setTagStoreA] = useState<StoreId>('walmart');
@@ -1008,7 +1019,269 @@ export default function App() {
     lookupAndResolveZip(zipInput, false);
   };
 
-  // Zero-Storage Shelf Tag Image Handler (resizes to max 800px high-contrast grayscale JPEG, wipes canvas & input from RAM, extracts JSON with 8s timeout)
+  // Stop active camera stream and wipe video buffer from RAM immediately
+  const stopLiveCameraScan = () => {
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          // ignore track stop error
+        }
+      });
+      mediaStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setActiveCameraTarget(null);
+    setCameraStreamError(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
+      }
+    };
+  }, []);
+
+  // Open Live In-App Rear Camera Stream (avoids Android Photo Picker / Google Photos popup)
+  const startLiveCameraScan = async (
+    target:
+      | { mode: 'slot'; slot: 'A' | 'B' }
+      | { mode: 'row'; entry: CartEntry; store: StoreId }
+  ) => {
+    setActiveSection('comparator');
+    setShowShelfNormalizer(true);
+    if (target.mode === 'slot' && target.slot === 'B') {
+      setShowSideBySideCompare(true);
+    }
+    setScanTagError(null);
+    setScanTagSuccessNote(null);
+    setCameraStreamError(null);
+
+    // Stop any previous stream first
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+
+    setActiveCameraTarget(target);
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      setCameraStreamError(
+        'Live camera stream unavailable in this browser—use "Take / Pick Photo" below or type price & weight manually.'
+      );
+      return;
+    }
+
+    try {
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+          audio: false,
+        });
+      } catch {
+        // Fallback to any available video camera
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: true,
+          audio: false,
+        });
+      }
+
+      mediaStreamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+      }
+    } catch {
+      setCameraStreamError(
+        'Camera permission blocked or unavailable—allow camera access or use "Take / Pick Photo" below.'
+      );
+    }
+  };
+
+  // Shared processor for a compressed 800px grayscale JPEG base64 frame (from either Live Camera or File Input)
+  const processShelfTagBase64 = async (
+    base64Jpeg: string,
+    target:
+      | { mode: 'slot'; slot: 'A' | 'B' }
+      | { mode: 'row'; entry: CartEntry; store: StoreId }
+  ) => {
+    setScanTagError(null);
+    setScanTagSuccessNote(null);
+
+    if (target.mode === 'slot') {
+      if (target.slot === 'A') setIsScanningTagA(true);
+      else setIsScanningTagB(true);
+    } else {
+      setScanningRowItemId(target.entry.item.id);
+    }
+
+    try {
+      const result = await extractShelfTagViaRouter(
+        base64Jpeg,
+        getApiEndpoint('/api/scan-shelf-tag')
+      );
+
+      if (!result.ok || !result.data) {
+        setShowShelfNormalizer(true);
+        setScanTagError('Tag unclear—enter price & weight manually');
+        if (target.mode === 'row') {
+          startEditingRow(target.entry);
+        }
+        return;
+      }
+
+      const { itemName, totalPrice, quantityCount, unitAmount, unitType } = result.data;
+
+      if (target.mode === 'slot') {
+        const slot = target.slot;
+        if (slot === 'A') {
+          if (itemName) {
+            setNewItemName(itemName);
+          }
+          if (totalPrice !== null && totalPrice > 0) {
+            setTagPriceA(totalPrice.toFixed(2));
+          }
+          const resolvedQtyCount = quantityCount && quantityCount > 0 ? quantityCount : 1;
+          setTagQtyCountA(String(resolvedQtyCount));
+
+          const resolvedAmt = unitAmount && unitAmount > 0 ? unitAmount : 16;
+          setTagUnitAmountA(String(resolvedAmt));
+
+          const resolvedType: ShelfTagUnitType = unitType || 'oz';
+          setTagUnitTypeA(resolvedType);
+
+          setNewItemUnit(formatStructuredUnitString(resolvedQtyCount, resolvedAmt, resolvedType));
+
+          if (totalPrice === null || unitAmount === null) {
+            setScanTagError('Tag unclear—enter price & weight manually');
+          } else {
+            setScanTagSuccessNote(
+              `Scanned shelf tag${itemName ? `: ${itemName}` : ''} ($${totalPrice.toFixed(2)}).`
+            );
+          }
+        } else {
+          if (itemName) {
+            setTagNameB(itemName);
+          }
+          if (totalPrice !== null && totalPrice > 0) {
+            setTagPriceB(totalPrice.toFixed(2));
+          }
+          setTagQtyCountB(String(quantityCount && quantityCount > 0 ? quantityCount : 1));
+          if (unitAmount !== null && unitAmount > 0) {
+            setTagUnitAmountB(String(unitAmount));
+          }
+          if (unitType) {
+            setTagUnitTypeB(unitType);
+          }
+          if (totalPrice === null || unitAmount === null) {
+            setScanTagError('Tag unclear—enter price & weight manually');
+          } else {
+            setScanTagSuccessNote(
+              `Scanned Comparison Tag B${itemName ? `: ${itemName}` : ''} ($${totalPrice.toFixed(2)}).`
+            );
+          }
+        }
+      } else {
+        const { entry, store: targetStore } = target;
+        const resolvedQtyCount = quantityCount && quantityCount > 0 ? quantityCount : 1;
+        const resolvedAmt = unitAmount && unitAmount > 0 ? unitAmount : 16;
+        const resolvedType: ShelfTagUnitType = unitType || 'oz';
+        const structuredUnit =
+          unitAmount && unitType
+            ? formatStructuredUnitString(resolvedQtyCount, resolvedAmt, resolvedType)
+            : entry.item.unit;
+
+        setShowShelfNormalizer(true);
+        setNewItemName(itemName || entry.item.name);
+        if (totalPrice !== null && totalPrice > 0) {
+          setTagPriceA(totalPrice.toFixed(2));
+        }
+        setTagQtyCountA(String(resolvedQtyCount));
+        setTagUnitAmountA(String(resolvedAmt));
+        setTagUnitTypeA(resolvedType);
+        setTagStoreA(targetStore);
+
+        if (totalPrice !== null && totalPrice > 0) {
+          const cleanPrice = Number(totalPrice.toFixed(2));
+          setCart((prev) =>
+            prev.map((c) => {
+              if (c.item.id !== entry.item.id) return c;
+              return {
+                ...c,
+                item: {
+                  ...c.item,
+                  name: itemName || c.item.name,
+                  unit: structuredUnit,
+                  prices: {
+                    ...c.item.prices,
+                    [targetStore]: {
+                      ...c.item.prices[targetStore],
+                      basePrice: cleanPrice,
+                      loyaltyPrice: cleanPrice,
+                      storeBrandPrice: cleanPrice,
+                      promoLabel: 'Scanned Tag',
+                    },
+                  },
+                },
+              };
+            })
+          );
+          if (editingItemId === entry.item.id) {
+            setEditForm((f) => ({
+              ...f,
+              name: itemName || f.name,
+              unit: structuredUnit,
+              ...(targetStore === 'food_city' ? { foodCityPrice: cleanPrice.toFixed(2) } : {}),
+              ...(targetStore === 'food_lion' ? { foodLionPrice: cleanPrice.toFixed(2) } : {}),
+              ...(targetStore === 'walmart' ? { walmartPrice: cleanPrice.toFixed(2) } : {}),
+            }));
+          }
+          setPriceStatusMessage(
+            `Scanned shelf tag for ${itemName || entry.item.name}: $${cleanPrice.toFixed(2)} (${structuredUnit})`
+          );
+        } else {
+          setScanTagError('Tag unclear—enter price & weight manually');
+          startEditingRow(entry);
+        }
+      }
+    } catch {
+      setScanTagError('Tag unclear—enter price & weight manually');
+    } finally {
+      setIsScanningTagA(false);
+      setIsScanningTagB(false);
+      setScanningRowItemId(null);
+    }
+  };
+
+  // Capture live frame from <video>, compress to 800px high-contrast grayscale JPEG, immediately stop camera & wipe RAM
+  const handleCaptureLiveVideoFrame = async () => {
+    if (!videoRef.current || !activeCameraTarget) return;
+    const currentTarget = activeCameraTarget;
+    try {
+      const base64Jpeg = compressVideoFrameToGrayscaleBase64(videoRef.current);
+      stopLiveCameraScan();
+      await processShelfTagBase64(base64Jpeg, currentTarget);
+    } catch {
+      stopLiveCameraScan();
+      setScanTagError('Tag unclear—enter price & weight manually');
+    }
+  };
+
+  // Zero-Storage Shelf Tag File Input Handler (fallback or photo upload)
   const handleShelfTagFileChange = async (
     e: React.ChangeEvent<HTMLInputElement>,
     slot: 'A' | 'B'
@@ -1021,92 +1294,19 @@ export default function App() {
     if (slot === 'B') {
       setShowSideBySideCompare(true);
     }
-    setScanTagError(null);
-    setScanTagSuccessNote(null);
-
-    if (slot === 'A') {
-      setIsScanningTagA(true);
-    } else {
-      setIsScanningTagB(true);
-    }
+    const currentTarget =
+      activeCameraTarget || ({ mode: 'slot', slot } as const);
+    stopLiveCameraScan();
 
     try {
-      // 1. Compress in-memory to max 800px high-contrast grayscale JPEG (0.7 quality) and immediately wipe canvas & file input from RAM
       const base64Jpeg = await compressImageToGrayscaleBase64(file, inputEl);
-
-      // 2. Send through AI router with strict 8-second AbortController timeout
-      const result = await extractShelfTagViaRouter(
-        base64Jpeg,
-        getApiEndpoint('/api/scan-shelf-tag')
-      );
-
-      if (!result.ok || !result.data) {
-        setScanTagError('Tag unclear—enter price & weight manually');
-        return;
-      }
-
-      const { itemName, totalPrice, quantityCount, unitAmount, unitType } = result.data;
-
-      if (slot === 'A') {
-        if (itemName) {
-          setNewItemName(itemName);
-        }
-        if (totalPrice !== null && totalPrice > 0) {
-          setTagPriceA(totalPrice.toFixed(2));
-        }
-        const resolvedQtyCount = quantityCount && quantityCount > 0 ? quantityCount : 1;
-        setTagQtyCountA(String(resolvedQtyCount));
-
-        const resolvedAmt = unitAmount && unitAmount > 0 ? unitAmount : 16;
-        setTagUnitAmountA(String(resolvedAmt));
-
-        const resolvedType: ShelfTagUnitType = unitType || 'oz';
-        setTagUnitTypeA(resolvedType);
-
-        // Auto-populate the main grocery unit input as well
-        setNewItemUnit(formatStructuredUnitString(resolvedQtyCount, resolvedAmt, resolvedType));
-
-        if (totalPrice === null || unitAmount === null) {
-          setScanTagError('Tag unclear—enter price & weight manually');
-        } else {
-          setScanTagSuccessNote(
-            `Scanned shelf tag${itemName ? `: ${itemName}` : ''} ($${totalPrice.toFixed(2)}).`
-          );
-        }
-      } else {
-        if (itemName) {
-          setTagNameB(itemName);
-        }
-        if (totalPrice !== null && totalPrice > 0) {
-          setTagPriceB(totalPrice.toFixed(2));
-        }
-        setTagQtyCountB(String(quantityCount && quantityCount > 0 ? quantityCount : 1));
-        if (unitAmount !== null && unitAmount > 0) {
-          setTagUnitAmountB(String(unitAmount));
-        }
-        if (unitType) {
-          setTagUnitTypeB(unitType);
-        }
-        if (totalPrice === null || unitAmount === null) {
-          setScanTagError('Tag unclear—enter price & weight manually');
-        } else {
-          setScanTagSuccessNote(
-            `Scanned Comparison Tag B${itemName ? `: ${itemName}` : ''} ($${totalPrice.toFixed(2)}).`
-          );
-        }
-      }
+      await processShelfTagBase64(base64Jpeg, currentTarget);
     } catch {
       setScanTagError('Tag unclear—enter price & weight manually');
-    } finally {
-      if (slot === 'A') {
-        setIsScanningTagA(false);
-      } else {
-        setIsScanningTagB(false);
-      }
     }
   };
 
-  // Scan a shelf tag directly onto an existing grocery list row (or while editing a row)
+  // Scan a shelf tag file onto an existing grocery list row
   const handleRowShelfTagScan = async (
     e: React.ChangeEvent<HTMLInputElement>,
     entry: CartEntry,
@@ -1115,93 +1315,19 @@ export default function App() {
     const file = e.target.files?.[0];
     const inputEl = e.target;
     if (!file) return;
-
-    setScanningRowItemId(entry.item.id);
-    setScanTagError(null);
-    setScanTagSuccessNote(null);
+    stopLiveCameraScan();
 
     try {
       const base64Jpeg = await compressImageToGrayscaleBase64(file, inputEl);
-      const result = await extractShelfTagViaRouter(
-        base64Jpeg,
-        getApiEndpoint('/api/scan-shelf-tag')
-      );
-
-      if (!result.ok || !result.data) {
-        setShowShelfNormalizer(true);
-        setScanTagError('Tag unclear—enter price & weight manually');
-        startEditingRow(entry);
-        return;
-      }
-
-      const { itemName, totalPrice, quantityCount, unitAmount, unitType } = result.data;
-      const resolvedQtyCount = quantityCount && quantityCount > 0 ? quantityCount : 1;
-      const resolvedAmt = unitAmount && unitAmount > 0 ? unitAmount : 16;
-      const resolvedType: ShelfTagUnitType = unitType || 'oz';
-      const structuredUnit =
-        unitAmount && unitType
-          ? formatStructuredUnitString(resolvedQtyCount, resolvedAmt, resolvedType)
-          : entry.item.unit;
-
-      // Sync to top normalizer as well
-      setShowShelfNormalizer(true);
-      setNewItemName(itemName || entry.item.name);
-      if (totalPrice !== null && totalPrice > 0) {
-        setTagPriceA(totalPrice.toFixed(2));
-      }
-      setTagQtyCountA(String(resolvedQtyCount));
-      setTagUnitAmountA(String(resolvedAmt));
-      setTagUnitTypeA(resolvedType);
-      setTagStoreA(targetStore);
-
-      if (totalPrice !== null && totalPrice > 0) {
-        const cleanPrice = Number(totalPrice.toFixed(2));
-        setCart((prev) =>
-          prev.map((c) => {
-            if (c.item.id !== entry.item.id) return c;
-            return {
-              ...c,
-              item: {
-                ...c.item,
-                name: itemName || c.item.name,
-                unit: structuredUnit,
-                prices: {
-                  ...c.item.prices,
-                  [targetStore]: {
-                    ...c.item.prices[targetStore],
-                    basePrice: cleanPrice,
-                    loyaltyPrice: cleanPrice,
-                    storeBrandPrice: cleanPrice,
-                    promoLabel: 'Scanned Tag',
-                  },
-                },
-              },
-            };
-          })
-        );
-        if (editingItemId === entry.item.id) {
-          setEditForm((f) => ({
-            ...f,
-            name: itemName || f.name,
-            unit: structuredUnit,
-            ...(targetStore === 'food_city' ? { foodCityPrice: cleanPrice.toFixed(2) } : {}),
-            ...(targetStore === 'food_lion' ? { foodLionPrice: cleanPrice.toFixed(2) } : {}),
-            ...(targetStore === 'walmart' ? { walmartPrice: cleanPrice.toFixed(2) } : {}),
-          }));
-        }
-        setPriceStatusMessage(
-          `Scanned shelf tag for ${itemName || entry.item.name}: $${cleanPrice.toFixed(2)} (${structuredUnit})`
-        );
-      } else {
-        setScanTagError('Tag unclear—enter price & weight manually');
-        startEditingRow(entry);
-      }
+      await processShelfTagBase64(base64Jpeg, {
+        mode: 'row',
+        entry,
+        store: targetStore,
+      });
     } catch {
       setShowShelfNormalizer(true);
       setScanTagError('Tag unclear—enter price & weight manually');
       startEditingRow(entry);
-    } finally {
-      setScanningRowItemId(null);
     }
   };
 
@@ -1640,25 +1766,13 @@ export default function App() {
 
           {/* Zone 3: Primary Action Buttons (Scan Shelf Tag + Paste/Edit List) */}
           <div className="flex items-center gap-2 shrink-0">
-            <label
-              onClick={() => {
-                setActiveSection('comparator');
-                setShowShelfNormalizer(true);
-              }}
+            <button
+              type="button"
+              disabled={isScanningTagA}
+              onClick={() => startLiveCameraScan({ mode: 'slot', slot: 'A' })}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="Scan a grocery shelf tag with your camera to extract price & weight and normalize $/oz or $/fl oz"
+              title="Open live camera to scan a grocery shelf tag and normalize $/oz or $/fl oz"
             >
-              <input
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={(e) => {
-                  setActiveSection('comparator');
-                  handleShelfTagFileChange(e, 'A');
-                }}
-                className="sr-only"
-                aria-label="Scan Shelf Tag"
-              />
               {isScanningTagA ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1670,7 +1784,7 @@ export default function App() {
                   <span>Scan Shelf Tag</span>
                 </>
               )}
-            </label>
+            </button>
 
             <button
               type="button"
@@ -1888,27 +2002,14 @@ export default function App() {
           </button>
         ))}
 
-        <label
-          onClick={() => {
-            setActiveSection('comparator');
-            setShowShelfNormalizer(true);
-          }}
+        <button
+          type="button"
+          onClick={() => startLiveCameraScan({ mode: 'slot', slot: 'A' })}
           className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-300 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <input
-            type="file"
-            accept="image/*"
-            capture="environment"
-            onChange={(e) => {
-              setActiveSection('comparator');
-              handleShelfTagFileChange(e, 'A');
-            }}
-            className="sr-only"
-            aria-label="Scan Shelf Tag Mobile"
-          />
           <Camera className="w-3.5 h-3.5 text-emerald-700" />
           <span>Scan Tag</span>
-        </label>
+        </button>
       </div>
 
       {/* Main Content Container */}
@@ -2008,25 +2109,38 @@ export default function App() {
                       <span>Build & Edit Your Grocery List</span>
                     </h2>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Tap <span className="font-semibold text-emerald-800">Scan Tag</span> to photograph any shelf tag & normalize unit price ($/oz, $/lb, $/fl oz), or add items below.
+                      Tap <span className="font-semibold text-emerald-800">Scan Tag</span> to open your live rear camera & normalize unit price ($/oz, $/lb, $/fl oz), or add items below.
                     </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <label
-                      onClick={() => setShowShelfNormalizer(true)}
+                    {/* Hidden File Inputs for Photo Upload / Fallback */}
+                    <input
+                      ref={fileInputRefA}
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={(e) => handleShelfTagFileChange(e, 'A')}
+                      className="sr-only"
+                      aria-label="Scan Shelf Tag File Fallback A"
+                    />
+                    <input
+                      ref={fileInputRefB}
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={(e) => handleShelfTagFileChange(e, 'B')}
+                      className="sr-only"
+                      aria-label="Scan Shelf Tag File Fallback B"
+                    />
+
+                    <button
+                      type="button"
+                      disabled={isScanningTagA}
+                      onClick={() => startLiveCameraScan({ mode: 'slot', slot: 'A' })}
                       className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      title="Scan a retail shelf tag to extract price & weight and normalize $/oz or $/fl oz"
+                      title="Open live camera to scan a retail shelf tag and normalize $/oz or $/fl oz"
                     >
-                      <input
-                        ref={fileInputRefA}
-                        type="file"
-                        accept="image/*"
-                        capture="environment"
-                        onChange={(e) => handleShelfTagFileChange(e, 'A')}
-                        className="sr-only"
-                        aria-label="Scan Shelf Tag"
-                      />
                       {isScanningTagA ? (
                         <>
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2038,7 +2152,7 @@ export default function App() {
                           <span>Scan Tag</span>
                         </>
                       )}
-                    </label>
+                    </button>
 
                     <button
                       type="button"
@@ -2165,7 +2279,10 @@ export default function App() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => setShowShelfNormalizer(false)}
+                          onClick={() => {
+                            stopLiveCameraScan();
+                            setShowShelfNormalizer(false);
+                          }}
                           className="text-xs text-slate-500 hover:text-slate-800 inline-flex items-center gap-1"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -2173,6 +2290,87 @@ export default function App() {
                         </button>
                       </div>
                     </div>
+
+                    {/* LIVE IN-APP REAR CAMERA VIEWFINDER (Prevents jumping to Google Photos) */}
+                    {activeCameraTarget && (
+                      <div className="p-3.5 bg-slate-900 text-white rounded-xl space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-xs font-semibold">
+                            <Camera className="w-4 h-4 text-emerald-400" />
+                            <span>
+                              Live Shelf Tag Scanner —{' '}
+                              {activeCameraTarget.mode === 'slot'
+                                ? `Package ${activeCameraTarget.slot}`
+                                : activeCameraTarget.entry.item.name}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={stopLiveCameraScan}
+                            className="text-xs text-slate-300 hover:text-white inline-flex items-center gap-1"
+                          >
+                            <X className="w-4 h-4" />
+                            <span>Close Camera</span>
+                          </button>
+                        </div>
+
+                        {cameraStreamError ? (
+                          <div className="p-3 bg-slate-800 border border-slate-700 rounded-lg text-xs text-amber-300 space-y-2">
+                            <p>{cameraStreamError}</p>
+                          </div>
+                        ) : (
+                          <div className="relative rounded-lg overflow-hidden bg-black aspect-video max-h-60 mx-auto flex items-center justify-center border border-slate-700">
+                            <video
+                              ref={videoRef}
+                              autoPlay
+                              playsInline
+                              muted
+                              className="w-full h-full object-cover"
+                            />
+                            {/* Alignment Reticle for Shelf Tag */}
+                            <div className="pointer-events-none absolute inset-4 border-2 border-dashed border-emerald-400/80 rounded-lg flex items-end justify-center pb-2">
+                              <span className="px-2 py-0.5 text-[10px] font-medium bg-black/70 text-emerald-300 rounded">
+                                Center shelf price & unit weight inside box
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          {!cameraStreamError && (
+                            <button
+                              type="button"
+                              onClick={handleCaptureLiveVideoFrame}
+                              className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors cursor-pointer"
+                            >
+                              <Camera className="w-4 h-4" />
+                              <span>Capture Shelf Tag Now</span>
+                            </button>
+                          )}
+
+                          <label className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors cursor-pointer">
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="environment"
+                              onChange={(e) => {
+                                if (activeCameraTarget.mode === 'row') {
+                                  handleRowShelfTagScan(
+                                    e,
+                                    activeCameraTarget.entry,
+                                    activeCameraTarget.store
+                                  );
+                                } else {
+                                  handleShelfTagFileChange(e, activeCameraTarget.slot);
+                                }
+                              }}
+                              className="sr-only"
+                            />
+                            <span>Take / Pick Photo Instead</span>
+                          </label>
+                        </div>
+                      </div>
+                    )}
 
                     {/* Inline Manual Fallback Warning if Scan Times Out or Fails */}
                     {scanTagError && (
@@ -2226,15 +2424,12 @@ export default function App() {
                               )}
                           </div>
 
-                          <label className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer">
-                            <input
-                              type="file"
-                              accept="image/*"
-                              capture="environment"
-                              onChange={(e) => handleShelfTagFileChange(e, 'A')}
-                              className="sr-only"
-                              aria-label="Scan Tag A"
-                            />
+                          <button
+                            type="button"
+                            disabled={isScanningTagA}
+                            onClick={() => startLiveCameraScan({ mode: 'slot', slot: 'A' })}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer"
+                          >
                             {isScanningTagA ? (
                               <>
                                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -2246,7 +2441,7 @@ export default function App() {
                                 <span>Scan Tag</span>
                               </>
                             )}
-                          </label>
+                          </button>
                         </div>
 
                         <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
@@ -2434,16 +2629,12 @@ export default function App() {
                                 )}
                             </div>
 
-                            <label className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer">
-                              <input
-                                ref={fileInputRefB}
-                                type="file"
-                                accept="image/*"
-                                capture="environment"
-                                onChange={(e) => handleShelfTagFileChange(e, 'B')}
-                                className="sr-only"
-                                aria-label="Scan Tag B"
-                              />
+                            <button
+                              type="button"
+                              disabled={isScanningTagB}
+                              onClick={() => startLiveCameraScan({ mode: 'slot', slot: 'B' })}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer"
+                            >
                               {isScanningTagB ? (
                                 <>
                                   <Loader2 className="w-3 h-3 animate-spin" />
@@ -2455,7 +2646,7 @@ export default function App() {
                                   <span>Scan Tag B</span>
                                 </>
                               )}
-                            </label>
+                            </button>
                           </div>
 
                           <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
@@ -2820,19 +3011,15 @@ export default function App() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <label
-                      onClick={() => setShowShelfNormalizer(true)}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowShelfNormalizer(true);
+                        void startLiveCameraScan({ mode: 'slot', slot: 'A' });
+                      }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      title="Scan a retail shelf tag to extract price & weight and normalize $/oz or $/fl oz"
+                      title="Open live rear camera to scan a retail shelf tag and normalize $/oz or $/fl oz"
                     >
-                      <input
-                        type="file"
-                        accept="image/*"
-                        capture="environment"
-                        onChange={(e) => handleShelfTagFileChange(e, 'A')}
-                        className="sr-only"
-                        aria-label="Scan Shelf Tag from Table Header"
-                      />
                       {isScanningTagA ? (
                         <>
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2844,7 +3031,7 @@ export default function App() {
                           <span>Scan Tag</span>
                         </>
                       )}
-                    </label>
+                    </button>
 
                     {cart.length > 0 && (
                       <button
@@ -2937,29 +3124,27 @@ export default function App() {
                                         Editing List Item: {item.name}
                                       </span>
                                       <div className="flex items-center gap-2">
-                                        <label className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer">
-                                          <input
-                                            type="file"
-                                            accept="image/*"
-                                            capture="environment"
-                                            onChange={(e) =>
-                                              handleRowShelfTagScan(
-                                                e,
-                                                {
-                                                  item,
-                                                  qty,
-                                                  pinnedStore: row.pinnedStore,
-                                                  checked,
-                                                },
-                                                chosenStore
-                                              )
-                                            }
-                                            className="sr-only"
-                                            aria-label={`Scan shelf tag for ${item.name}`}
-                                          />
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setShowShelfNormalizer(true);
+                                            void startLiveCameraScan({
+                                              mode: 'row',
+                                              entry: {
+                                                item,
+                                                qty,
+                                                pinnedStore: row.pinnedStore,
+                                                checked,
+                                              },
+                                              store: chosenStore,
+                                            });
+                                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                                          }}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer"
+                                        >
                                           <Camera className="w-3.5 h-3.5" />
                                           <span>Scan Shelf Tag</span>
-                                        </label>
+                                        </button>
 
                                         <button
                                           type="button"
@@ -3311,35 +3496,32 @@ export default function App() {
                               {/* Row Scan, Edit & Delete Actions */}
                               <td className="py-3 pl-2 pr-5 text-right">
                                 <div className="inline-flex items-center justify-end gap-1">
-                                  <label
-                                    title={`Scan shelf tag for ${item.name}`}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setShowShelfNormalizer(true);
+                                      void startLiveCameraScan({
+                                        mode: 'row',
+                                        entry: {
+                                          item,
+                                          qty,
+                                          pinnedStore: row.pinnedStore,
+                                          checked,
+                                        },
+                                        store: chosenStore,
+                                      });
+                                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                                    }}
+                                    title={`Open live camera to scan shelf tag for ${item.name}`}
+                                    aria-label={`Scan shelf tag for ${item.name}`}
                                     className="p-1.5 text-emerald-700 hover:text-emerald-900 hover:bg-emerald-50 rounded-md transition-colors cursor-pointer"
                                   >
-                                    <input
-                                      type="file"
-                                      accept="image/*"
-                                      capture="environment"
-                                      onChange={(e) =>
-                                        handleRowShelfTagScan(
-                                          e,
-                                          {
-                                            item,
-                                            qty,
-                                            pinnedStore: row.pinnedStore,
-                                            checked,
-                                          },
-                                          chosenStore
-                                        )
-                                      }
-                                      className="sr-only"
-                                      aria-label={`Scan shelf tag for ${item.name}`}
-                                    />
                                     {scanningRowItemId === item.id ? (
                                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                                     ) : (
                                       <Camera className="w-3.5 h-3.5" />
                                     )}
-                                  </label>
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() =>

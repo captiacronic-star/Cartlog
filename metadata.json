@@ -1,6 +1,6 @@
 {
   "name": "CartScout — Grocery Price Optimizer",
   "description": "Compare your grocery list prices across Food City, Food Lion, and Walmart by ZIP code. Choose the cheapest single-store trip or maximize savings with a split-store strategy.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
