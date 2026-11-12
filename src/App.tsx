@@ -28,12 +28,20 @@ import {
   FileText,
   Camera,
   Scale,
+  Settings2,
+  BookOpen,
+  Receipt,
 } from 'lucide-react';
 import {
   GROCERY_CATALOG,
   PRESET_ZIP_REGIONS,
   STORE_METADATA,
+  DEFAULT_STORE_IDS,
+  PRESET_ADDITIONAL_STORES,
   StoreId,
+  StoreMetadata,
+  StoreBranch,
+  StorePricingEntry,
   GroceryCatalogItem,
   ZipRegion,
   resolveZipRegion,
@@ -51,9 +59,12 @@ import {
   compressImageToGrayscaleBase64,
   compressVideoFrameToGrayscaleBase64,
   extractShelfTagViaRouter,
+  ExtractedRecipeIngredient,
+  GroceryCategoryType,
 } from './utils/aiRouter';
 import ChatbotDrawer from './components/ChatbotDrawer';
 import ImageStudioModal from './components/ImageStudioModal';
+import RecipeAndReceiptStudio from './components/RecipeAndReceiptStudio';
 
 // Helper to resolve backend API URL both on Web and inside standalone Capacitor Android APK
 const CLOUD_BACKEND_BASE = 'https://ais-pre-qowygau5tet223fm2t22im-244351681856.us-west2.run.app';
@@ -79,11 +90,13 @@ export interface CartEntry {
 }
 
 type OptimizationMode = 'best_overall' | 'go_individually';
-type ActiveSection = 'comparator' | 'catalog' | 'advisor' | 'visualizer';
+type ActiveSection = 'comparator' | 'recipes_receipts' | 'catalog' | 'advisor' | 'visualizer';
 
 const STORAGE_KEY_CART = 'cartscout_user_grocery_list_v2';
 const STORAGE_KEY_CART_LEGACY = 'cartscout_user_grocery_list_v1';
 const STORAGE_KEY_ZIP = 'cartscout_user_zip_v1';
+const STORAGE_KEY_CUSTOM_STORES = 'cartscout_custom_stores_v1';
+const STORAGE_KEY_SELECTED_STORES = 'cartscout_selected_stores_v1';
 
 // Helper to match a typed grocery line (e.g. "2x Milk" or "3 Bananas") to the local catalog if available
 function parseSingleRawLine(rawLine: string): { qty: number; cleanName: string } {
@@ -128,8 +141,206 @@ export default function App() {
   const [useStoreBrands, setUseStoreBrands] = useState<boolean>(false);
   const [includeGasEstimate, setIncludeGasEstimate] = useState<boolean>(false);
 
+  // Store Manager State: Custom / Extra Stores & Active Store Selection
+  const [customStores, setCustomStores] = useState<StoreMetadata[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_CUSTOM_STORES);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  });
+
+  const [selectedStoreIds, setSelectedStoreIds] = useState<StoreId[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_SELECTED_STORES);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [...DEFAULT_STORE_IDS];
+  });
+
+  const [showStoreManager, setShowStoreManager] = useState<boolean>(false);
+  const [newStoreName, setNewStoreName] = useState<string>('');
+  const [newStoreShortName, setNewStoreShortName] = useState<string>('');
+  const [newStoreLoyalty, setNewStoreLoyalty] = useState<string>('Weekly Specials');
+  const [newStoreBrandPrefix, setNewStoreBrandPrefix] = useState<string>('Store Brand');
+  const [newStoreAddress, setNewStoreAddress] = useState<string>('');
+  const [newStoreDistance, setNewStoreDistance] = useState<string>('2.5');
+  const [newStorePriceFactor, setNewStorePriceFactor] = useState<string>('0.98');
+  const [storeManagerNote, setStoreManagerNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_CUSTOM_STORES, JSON.stringify(customStores));
+    } catch {
+      // ignore storage errors
+    }
+  }, [customStores]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_SELECTED_STORES, JSON.stringify(selectedStoreIds));
+    } catch {
+      // ignore storage errors
+    }
+  }, [selectedStoreIds]);
+
+  // Unified map & ordered list of all available stores (3 core stores + user-added stores)
+  const allStoreMetadataMap = useMemo<Record<string, StoreMetadata>>(() => {
+    const map: Record<string, StoreMetadata> = { ...STORE_METADATA };
+    customStores.forEach((st) => {
+      map[st.id] = st;
+    });
+    return map;
+  }, [customStores]);
+
+  const allStoreList = useMemo<StoreMetadata[]>(() => {
+    return [
+      STORE_METADATA.food_city,
+      STORE_METADATA.food_lion,
+      STORE_METADATA.walmart,
+      ...customStores,
+    ];
+  }, [customStores]);
+
+  // Guaranteed non-empty array of currently selected StoreIds
+  const activeStoreIds = useMemo<StoreId[]>(() => {
+    const valid = selectedStoreIds.filter((id) => Boolean(allStoreMetadataMap[id]));
+    return valid.length > 0 ? valid : ['food_city', 'food_lion', 'walmart'];
+  }, [selectedStoreIds, allStoreMetadataMap]);
+
+  const getStoreMeta = (storeId: StoreId): StoreMetadata => {
+    return (
+      allStoreMetadataMap[storeId] || {
+        id: storeId,
+        name: String(storeId),
+        shortName: String(storeId),
+        loyaltyName: 'Everyday Price',
+        storeBrandPrefix: 'Store Brand',
+        priceFactor: 1.0,
+        accentColor: '#0F172A',
+        bgLight: 'bg-slate-50',
+        borderLight: 'border-slate-200',
+        textDark: 'text-slate-900',
+      }
+    );
+  };
+
+  // Toggle whether a store is included in the active comparison
+  const toggleStoreSelection = (storeId: StoreId) => {
+    setStoreManagerNote(null);
+    setSelectedStoreIds((prev) => {
+      const exists = prev.includes(storeId);
+      if (exists) {
+        if (prev.length <= 1) {
+          setStoreManagerNote('At least 1 store must remain selected for price comparison.');
+          return prev;
+        }
+        return prev.filter((id) => id !== storeId);
+      }
+      return [...prev, storeId];
+    });
+  };
+
+  const selectAllAvailableStores = () => {
+    setStoreManagerNote(null);
+    setSelectedStoreIds(allStoreList.map((s) => s.id));
+  };
+
+  // Add a preset chain (ALDI, Kroger, Publix, Ingles, Target, DG Market, Sam's Club) in 1 click
+  const handleAddPresetStore = (preset: StoreMetadata) => {
+    if (allStoreMetadataMap[preset.id]) {
+      if (!selectedStoreIds.includes(preset.id)) {
+        setSelectedStoreIds((prev) => [...prev, preset.id]);
+      }
+      setStoreManagerNote(`${preset.name} is now selected in your active comparison.`);
+      return;
+    }
+    const created: StoreMetadata = {
+      ...preset,
+      isCustom: true,
+    };
+    setCustomStores((prev) => [...prev, created]);
+    setSelectedStoreIds((prev) => [...prev, created.id]);
+    setStoreManagerNote(`Added ${created.name} and enabled it in your store comparison.`);
+  };
+
+  // Add a user-defined custom store
+  const handleCreateCustomStore = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newStoreName.trim();
+    if (!cleanName) return;
+
+    const cleanShort = newStoreShortName.trim() || cleanName.slice(0, 16);
+    const slug = `store_${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${Date.now().toString().slice(-4)}`;
+    const dist = Math.max(0.2, parseFloat(newStoreDistance) || 2.5);
+    const factor = Math.max(0.6, Math.min(1.6, parseFloat(newStorePriceFactor) || 1.0));
+
+    const newStore: StoreMetadata = {
+      id: slug,
+      name: cleanName,
+      shortName: cleanShort,
+      loyaltyName: newStoreLoyalty.trim() || 'Store Specials',
+      storeBrandPrefix: newStoreBrandPrefix.trim() || cleanShort,
+      priceFactor: factor,
+      defaultAddress: newStoreAddress.trim() || undefined,
+      defaultDistanceMiles: dist,
+      tagline: `Custom added store · ${newStoreLoyalty.trim() || 'Regular & sale pricing'}`,
+      isCustom: true,
+      accentColor: '#059669',
+      bgLight: 'bg-emerald-50/70',
+      borderLight: 'border-emerald-200',
+      textDark: 'text-emerald-900',
+    };
+
+    setCustomStores((prev) => [...prev, newStore]);
+    setSelectedStoreIds((prev) => [...prev, newStore.id]);
+    setNewStoreName('');
+    setNewStoreShortName('');
+    setNewStoreAddress('');
+    setStoreManagerNote(`Added "${cleanName}" and selected it for comparison.`);
+  };
+
+  // Remove a user-added store
+  const handleRemoveCustomStore = (storeId: StoreId) => {
+    const targetMeta = allStoreMetadataMap[storeId];
+    setCustomStores((prev) => prev.filter((s) => s.id !== storeId));
+    setSelectedStoreIds((prev) => {
+      const next = prev.filter((id) => id !== storeId);
+      return next.length > 0 ? next : ['food_city', 'food_lion', 'walmart'];
+    });
+    if (tagStoreA === storeId) setTagStoreA('walmart');
+    if (tagStoreB === storeId) setTagStoreB('food_lion');
+    setStoreManagerNote(
+      targetMeta ? `Removed ${targetMeta.name} from Store Manager.` : 'Removed store.'
+    );
+  };
+
   // Active Navigation View
   const [activeSection, setActiveSection] = useState<ActiveSection>('comparator');
+  const [studioSubTab, setStudioSubTab] = useState<'recipes' | 'receipts'>('recipes');
+  const [autoStartScanner, setAutoStartScanner] = useState<'recipe' | 'receipt' | null>(null);
+
+  const openRecipeReceiptStudio = (
+    subTab: 'recipes' | 'receipts',
+    startCamera?: 'recipe' | 'receipt'
+  ) => {
+    stopLiveCameraScan();
+    setStudioSubTab(subTab);
+    if (startCamera) {
+      setAutoStartScanner(startCamera);
+    }
+    setActiveSection('recipes_receipts');
+  };
 
   // Catalog State
   const [catalogItems, setCatalogItems] = useState<GroceryCatalogItem[]>(GROCERY_CATALOG);
@@ -212,24 +423,24 @@ export default function App() {
   const [replaceExistingOnImport, setReplaceExistingOnImport] = useState<boolean>(false);
   const [isImportingBulk, setIsImportingBulk] = useState<boolean>(false);
 
-  // Inline Editing State for any item already in the user's list
+  // Inline Editing State for any item already in the user's list (supports any number of active/custom stores)
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<{
     name: string;
     unit: string;
     category: GroceryCatalogItem['category'];
     qty: number;
-    foodCityPrice: string;
-    foodLionPrice: string;
-    walmartPrice: string;
+    pricesByStore: Record<string, string>;
   }>({
     name: '',
     unit: '',
     category: 'Pantry',
     qty: 1,
-    foodCityPrice: '0.00',
-    foodLionPrice: '0.00',
-    walmartPrice: '0.00',
+    pricesByStore: {
+      food_city: '0.00',
+      food_lion: '0.00',
+      walmart: '0.00',
+    },
   });
 
   // Initial Shopping Cart populated from localStorage or default staples (auto-migrates legacy v1 prices to verified 2025/2026 prices)
@@ -316,27 +527,9 @@ export default function App() {
   const [isLookingUpStores, setIsLookingUpStores] = useState<boolean>(false);
   const [zipStatusMessage, setZipStatusMessage] = useState<string | null>(null);
   const [isEditingAddresses, setIsEditingAddresses] = useState<boolean>(false);
-  const [addressDraft, setAddressDraft] = useState<{
-    food_city_name: string;
-    food_city_addr: string;
-    food_city_dist: string;
-    food_lion_name: string;
-    food_lion_addr: string;
-    food_lion_dist: string;
-    walmart_name: string;
-    walmart_addr: string;
-    walmart_dist: string;
-  }>({
-    food_city_name: '',
-    food_city_addr: '',
-    food_city_dist: '1.5',
-    food_lion_name: '',
-    food_lion_addr: '',
-    food_lion_dist: '1.5',
-    walmart_name: '',
-    walmart_addr: '',
-    walmart_dist: '2.0',
-  });
+  const [addressDraft, setAddressDraft] = useState<
+    Record<string, { name: string; addr: string; dist: string }>
+  >({});
 
   useEffect(() => {
     try {
@@ -480,9 +673,71 @@ export default function App() {
     }
   }, [zipCode]);
 
-  // Helper to compute exact unit price of an item at a given store in the current ZIP code (without artificial multiplier distortion)
+  // Helper to resolve branch details for any built-in or user-added store in the current ZIP region
+  const getStoreBranch = (storeId: StoreId, region: ZipRegion = currentRegion): StoreBranch => {
+    if (region.branches[storeId]) {
+      return region.branches[storeId];
+    }
+    const meta = getStoreMeta(storeId);
+    const defaultTaxRate =
+      region.branches.food_city?.taxRate ?? (region.state === 'VA' ? 0.01 : 0.04);
+    return {
+      storeId,
+      storeName: `${meta.name} — ${region.city}`,
+      tagline: meta.tagline || `${meta.loyaltyName} & everyday shelf pricing`,
+      loyaltyProgram: meta.loyaltyName,
+      address:
+        meta.defaultAddress || `${meta.shortName} Local Branch, ${region.city}, ${region.state} ${region.zip}`,
+      distanceMiles: meta.defaultDistanceMiles ?? 2.5,
+      taxRate: defaultTaxRate,
+      priceMultiplier: 1.0,
+    };
+  };
+
+  // Helper to resolve store pricing entry for any built-in or added custom store
+  const getStorePricingEntry = (
+    item: GroceryCatalogItem,
+    storeId: StoreId
+  ): StorePricingEntry => {
+    if (item.prices[storeId]) {
+      return item.prices[storeId];
+    }
+    const meta = getStoreMeta(storeId);
+    const factor = meta.priceFactor ?? 1.0;
+    const refWalmart =
+      item.prices.walmart ||
+      item.prices.food_lion ||
+      item.prices.food_city ||
+      Object.values(item.prices)[0] || {
+        basePrice: 3.49,
+        loyaltyPrice: 3.29,
+        storeBrandName: item.name,
+        storeBrandPrice: 2.79,
+        inStock: true,
+      };
+
+    const loyaltyPrice = Number(Math.max(0.25, refWalmart.loyaltyPrice * factor).toFixed(2));
+    const basePrice =
+      factor <= 0.99
+        ? loyaltyPrice
+        : Number(Math.max(loyaltyPrice, refWalmart.basePrice * factor * 1.05).toFixed(2));
+    const storeBrandPrice = Number(
+      Math.max(0.25, refWalmart.storeBrandPrice * factor).toFixed(2)
+    );
+
+    return {
+      basePrice,
+      loyaltyPrice,
+      storeBrandName: `${meta.storeBrandPrefix || meta.shortName} ${item.name}`,
+      storeBrandPrice,
+      promoLabel: meta.loyaltyName,
+      inStock: true,
+    };
+  };
+
+  // Helper to compute exact unit price of an item at a given store in the current ZIP code
   const getEffectiveUnitPrice = (item: GroceryCatalogItem, storeId: StoreId): number => {
-    const storePricing = item.prices[storeId];
+    const storePricing = getStorePricingEntry(item, storeId);
     let raw = storePricing.basePrice;
     if (useStoreBrands) {
       raw = storePricing.storeBrandPrice;
@@ -492,19 +747,21 @@ export default function App() {
     return Number(raw.toFixed(2));
   };
 
-  // Comprehensive Price Calculation across Food City, Food Lion, and Walmart
+  // Comprehensive Price Calculation across all currently selected stores (activeStoreIds)
   const pricingAnalysis = useMemo(() => {
-    const storeIds: StoreId[] = ['food_city', 'food_lion', 'walmart'];
+    const storeIds: StoreId[] = activeStoreIds;
 
     // 1. Single-Store ("Best Overall") Totals
     const singleStoreTotals = storeIds.map((storeId) => {
-      const branch = currentRegion.branches[storeId];
+      const branch = getStoreBranch(storeId, currentRegion);
+      const meta = getStoreMeta(storeId);
       let subtotal = 0;
       let regularSubtotal = 0;
 
       cart.forEach(({ item, qty }) => {
         const effectiveUnit = getEffectiveUnitPrice(item, storeId);
-        const regularUnit = Number(item.prices[storeId].basePrice.toFixed(2));
+        const pricingEntry = getStorePricingEntry(item, storeId);
+        const regularUnit = Number(pricingEntry.basePrice.toFixed(2));
         subtotal += effectiveUnit * qty;
         regularSubtotal += regularUnit * qty;
       });
@@ -517,7 +774,7 @@ export default function App() {
 
       return {
         storeId,
-        meta: STORE_METADATA[storeId],
+        meta,
         branch,
         subtotal: Number(subtotal.toFixed(2)),
         regularSubtotal: Number(regularSubtotal.toFixed(2)),
@@ -539,7 +796,7 @@ export default function App() {
 
     // 2. Individual Item-by-Item ("Go Individually" / Split-Store) Totals
     const buckets: Record<
-      StoreId,
+      string,
       Array<{
         item: GroceryCatalogItem;
         qty: number;
@@ -548,20 +805,18 @@ export default function App() {
         savedVsHighest: number;
         checked?: boolean;
       }>
-    > = {
-      food_city: [],
-      food_lion: [],
-      walmart: [],
-    };
+    > = {};
+    storeIds.forEach((sId) => {
+      buckets[sId] = [];
+    });
 
     const rawLineComparisons = cart.map(({ item, qty, pinnedStore, checked }) => {
-      const pricesByStore: Record<StoreId, number> = {
-        food_city: getEffectiveUnitPrice(item, 'food_city'),
-        food_lion: getEffectiveUnitPrice(item, 'food_lion'),
-        walmart: getEffectiveUnitPrice(item, 'walmart'),
-      };
+      const pricesByStore: Record<string, number> = {};
+      allStoreList.forEach((st) => {
+        pricesByStore[st.id] = getEffectiveUnitPrice(item, st.id);
+      });
 
-      let assignedStore: StoreId = 'walmart';
+      let assignedStore: StoreId = storeIds[0] || 'walmart';
       let minUnitPrice = Infinity;
       let maxUnitPrice = -Infinity;
 
@@ -577,7 +832,9 @@ export default function App() {
       });
 
       const finalStore: StoreId =
-        pinnedStore && pinnedStore !== 'auto' ? pinnedStore : assignedStore;
+        pinnedStore && pinnedStore !== 'auto' && storeIds.includes(pinnedStore)
+          ? pinnedStore
+          : assignedStore;
       const chosenUnitPrice = pricesByStore[finalStore];
       const lineTotal = Number((chosenUnitPrice * qty).toFixed(2));
       const savedVsHighest = Number(((maxUnitPrice - chosenUnitPrice) * qty).toFixed(2));
@@ -591,6 +848,9 @@ export default function App() {
         unitType: parsedPkg.unitType,
       });
 
+      if (!buckets[finalStore]) {
+        buckets[finalStore] = [];
+      }
       buckets[finalStore].push({
         item,
         qty,
@@ -676,10 +936,10 @@ export default function App() {
     let activeStoresVisited = 0;
 
     storeIds.forEach((sId) => {
-      const storeItems = buckets[sId];
+      const storeItems = buckets[sId] || [];
       if (storeItems.length > 0) {
         activeStoresVisited += 1;
-        const branch = currentRegion.branches[sId];
+        const branch = getStoreBranch(sId, currentRegion);
         const sub = storeItems.reduce((acc, el) => acc + el.lineTotal, 0);
         splitSubtotal += sub;
         splitTax += sub * branch.taxRate;
@@ -719,6 +979,9 @@ export default function App() {
     useLoyaltyCards,
     useStoreBrands,
     includeGasEstimate,
+    activeStoreIds,
+    allStoreList,
+    allStoreMetadataMap,
   ]);
 
   // Cart manipulation & editing handlers
@@ -838,11 +1101,265 @@ export default function App() {
     });
   };
 
-  // Start editing a specific row in the list
+  // 1-Click Add Recipe Ingredients to Cart (matches existing catalog items or creates realistic priced items)
+  const handleAddRecipeIngredientsToCart = (
+    ingredients: ExtractedRecipeIngredient[],
+    recipeTitle: string
+  ) => {
+    if (!ingredients || ingredients.length === 0) return;
+
+    const newCatalogAdditions: GroceryCatalogItem[] = [];
+    const itemsToAdd: Array<{ item: GroceryCatalogItem; qty: number }> = [];
+
+    ingredients.forEach((ing) => {
+      const lower = ing.name.toLowerCase();
+      const existingMatch = catalogItems.find(
+        (c) =>
+          c.name.toLowerCase() === lower ||
+          c.name.toLowerCase().includes(lower) ||
+          lower.includes(c.name.toLowerCase())
+      );
+
+      if (existingMatch) {
+        itemsToAdd.push({
+          item: existingMatch,
+          qty: Math.max(1, ing.quantity || 1),
+        });
+      } else {
+        const estimated = estimateRealisticItemPrices(
+          ing.name,
+          ing.unit || '1 Unit',
+          ing.category || 'Pantry'
+        );
+        const created: GroceryCatalogItem = {
+          ...estimated,
+          id: `recipe-ing-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        };
+        newCatalogAdditions.push(created);
+        itemsToAdd.push({
+          item: created,
+          qty: Math.max(1, ing.quantity || 1),
+        });
+      }
+    });
+
+    if (newCatalogAdditions.length > 0) {
+      setCatalogItems((prev) => [...newCatalogAdditions, ...prev]);
+    }
+
+    setCart((prev) => {
+      const next = [...prev];
+      itemsToAdd.forEach(({ item, qty }) => {
+        const idx = next.findIndex(
+          (e) =>
+            e.item.id === item.id ||
+            e.item.name.toLowerCase() === item.name.toLowerCase()
+        );
+        if (idx >= 0) {
+          next[idx] = {
+            ...next[idx],
+            qty: next[idx].qty + qty,
+          };
+        } else {
+          next.push({
+            item,
+            qty,
+            pinnedStore: 'auto',
+            checked: false,
+            notes: `From recipe: ${recipeTitle}`,
+          });
+        }
+      });
+      return next;
+    });
+
+    setPriceStatusMessage(
+      `Added ${ingredients.length} ingredient${ingredients.length === 1 ? '' : 's'} from "${recipeTitle}" to your grocery list.`
+    );
+  };
+
+  // Sync Scanned Receipt Prices to a Store's Catalog & Active Cart (and optionally add items to cart)
+  const handleSyncReceiptPricesToStore = (
+    storeId: StoreId,
+    receiptItems: Array<{
+      name: string;
+      pricePaid: number;
+      quantity: number;
+      unit: string;
+      category: GroceryCategoryType;
+    }>,
+    alsoAddToCart: boolean
+  ) => {
+    if (!receiptItems || receiptItems.length === 0) return;
+
+    const storeMeta = getStoreMeta(storeId);
+    const newlyCreatedItems: Array<{ item: GroceryCatalogItem; qty: number }> = [];
+
+    // 1. Update matching items in catalogItems
+    setCatalogItems((prevCatalog) => {
+      const updatedCatalog = prevCatalog.map((catItem) => {
+        const match = receiptItems.find((ri) => {
+          const rLow = ri.name.toLowerCase();
+          const cLow = catItem.name.toLowerCase();
+          return cLow === rLow || cLow.includes(rLow) || rLow.includes(cLow);
+        });
+        if (!match) return catItem;
+
+        const cleanPrice = Number(Math.max(0.05, match.pricePaid).toFixed(2));
+        const existingEntry = getStorePricingEntry(catItem, storeId);
+        return {
+          ...catItem,
+          prices: {
+            ...catItem.prices,
+            [storeId]: {
+              ...existingEntry,
+              basePrice: cleanPrice,
+              loyaltyPrice: cleanPrice,
+              storeBrandPrice: cleanPrice,
+              promoLabel: 'Receipt Verified',
+            },
+          },
+        };
+      });
+
+      receiptItems.forEach((ri) => {
+        const rLow = ri.name.toLowerCase();
+        const exists = updatedCatalog.some((c) => {
+          const cLow = c.name.toLowerCase();
+          return cLow === rLow || cLow.includes(rLow) || rLow.includes(cLow);
+        });
+        if (!exists) {
+          const cleanPrice = Number(Math.max(0.05, ri.pricePaid).toFixed(2));
+          const baseEst = estimateRealisticItemPrices(
+            ri.name,
+            ri.unit || '1 Unit',
+            ri.category || 'Pantry'
+          );
+          const existingEntry = getStorePricingEntry(baseEst, storeId);
+          const created: GroceryCatalogItem = {
+            ...baseEst,
+            id: `receipt-item-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            name: ri.name,
+            unit: ri.unit || baseEst.unit,
+            category: ri.category || baseEst.category,
+            prices: {
+              ...baseEst.prices,
+              [storeId]: {
+                ...existingEntry,
+                basePrice: cleanPrice,
+                loyaltyPrice: cleanPrice,
+                storeBrandPrice: cleanPrice,
+                promoLabel: 'Receipt Verified',
+              },
+            },
+          };
+          updatedCatalog.unshift(created);
+          newlyCreatedItems.push({ item: created, qty: Math.max(1, ri.quantity || 1) });
+        }
+      });
+
+      return updatedCatalog;
+    });
+
+    // 2. Update prices in the user's active Cart (and add items if alsoAddToCart is true)
+    setCart((prevCart) => {
+      const nextCart = prevCart.map((entry) => {
+        const match = receiptItems.find((ri) => {
+          const rLow = ri.name.toLowerCase();
+          const cLow = entry.item.name.toLowerCase();
+          return cLow === rLow || cLow.includes(rLow) || rLow.includes(cLow);
+        });
+        if (!match) return entry;
+
+        const cleanPrice = Number(Math.max(0.05, match.pricePaid).toFixed(2));
+        const existingEntry = getStorePricingEntry(entry.item, storeId);
+        return {
+          ...entry,
+          item: {
+            ...entry.item,
+            prices: {
+              ...entry.item.prices,
+              [storeId]: {
+                ...existingEntry,
+                basePrice: cleanPrice,
+                loyaltyPrice: cleanPrice,
+                storeBrandPrice: cleanPrice,
+                promoLabel: 'Receipt Verified',
+              },
+            },
+          },
+        };
+      });
+
+      if (alsoAddToCart) {
+        receiptItems.forEach((ri) => {
+          const rLow = ri.name.toLowerCase();
+          const existingIdx = nextCart.findIndex((e) => {
+            const cLow = e.item.name.toLowerCase();
+            return cLow === rLow || cLow.includes(rLow) || rLow.includes(cLow);
+          });
+          if (existingIdx < 0) {
+            const cleanPrice = Number(Math.max(0.05, ri.pricePaid).toFixed(2));
+            const baseEst = estimateRealisticItemPrices(
+              ri.name,
+              ri.unit || '1 Unit',
+              ri.category || 'Pantry'
+            );
+            const existingEntry = getStorePricingEntry(baseEst, storeId);
+            const createdItem: GroceryCatalogItem = {
+              ...baseEst,
+              id: `receipt-cart-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              name: ri.name,
+              unit: ri.unit || baseEst.unit,
+              category: ri.category || baseEst.category,
+              prices: {
+                ...baseEst.prices,
+                [storeId]: {
+                  ...existingEntry,
+                  basePrice: cleanPrice,
+                  loyaltyPrice: cleanPrice,
+                  storeBrandPrice: cleanPrice,
+                  promoLabel: 'Receipt Verified',
+                },
+              },
+            };
+            nextCart.push({
+              item: createdItem,
+              qty: Math.max(1, ri.quantity || 1),
+              pinnedStore: 'auto',
+              checked: false,
+            });
+          }
+        });
+      }
+
+      return nextCart;
+    });
+
+    setPriceStatusMessage(
+      `Synced ${receiptItems.length} verified receipt price${receiptItems.length === 1 ? '' : 's'} for ${storeMeta.shortName}.`
+    );
+  };
+
+  const handleAddSingleReceiptItemToCart = (
+    storeId: StoreId,
+    item: {
+      name: string;
+      pricePaid: number;
+      quantity: number;
+      unit: string;
+      category: GroceryCategoryType;
+    }
+  ) => {
+    handleSyncReceiptPricesToStore(storeId, [item], true);
+  };
+
+  // Start editing a specific row in the list (populates prices for all available stores)
   const startEditingRow = (entry: CartEntry) => {
-    const fcUnit = getEffectiveUnitPrice(entry.item, 'food_city');
-    const flUnit = getEffectiveUnitPrice(entry.item, 'food_lion');
-    const wmUnit = getEffectiveUnitPrice(entry.item, 'walmart');
+    const pricesMap: Record<string, string> = {};
+    allStoreList.forEach((st) => {
+      pricesMap[st.id] = getEffectiveUnitPrice(entry.item, st.id).toFixed(2);
+    });
 
     setEditingItemId(entry.item.id);
     setEditForm({
@@ -850,54 +1367,42 @@ export default function App() {
       unit: entry.item.unit,
       category: entry.item.category,
       qty: entry.qty,
-      foodCityPrice: fcUnit.toFixed(2),
-      foodLionPrice: flUnit.toFixed(2),
-      walmartPrice: wmUnit.toFixed(2),
+      pricesByStore: pricesMap,
     });
   };
 
-  // Save inline edits to an item's name, unit, category, quantity, and store prices
+  // Save inline edits to an item's name, unit, category, quantity, and store prices across all active/custom stores
   const saveEditedRow = (itemId: string) => {
     const cleanName = editForm.name.trim() || 'Grocery Item';
     const cleanUnit = editForm.unit.trim() || '1 Unit';
     const safeQty = Math.max(1, Math.min(99, Number(editForm.qty) || 1));
 
-    const fcInput = Math.max(0.1, parseFloat(editForm.foodCityPrice) || 2.99);
-    const flInput = Math.max(0.1, parseFloat(editForm.foodLionPrice) || 2.99);
-    const wmInput = Math.max(0.1, parseFloat(editForm.walmartPrice) || 2.99);
-
-    const normFc = Number(fcInput.toFixed(2));
-    const normFl = Number(flInput.toFixed(2));
-    const normWm = Number(wmInput.toFixed(2));
-
     setCart((prev) =>
       prev.map((entry) => {
         if (entry.item.id !== itemId) return entry;
+        const nextPrices: Record<string, StorePricingEntry> = { ...entry.item.prices };
+        allStoreList.forEach((st) => {
+          const rawVal = parseFloat(editForm.pricesByStore[st.id] ?? '');
+          const existing = getStorePricingEntry(entry.item, st.id);
+          if (!Number.isNaN(rawVal) && rawVal > 0) {
+            const norm = Number(Math.max(0.05, rawVal).toFixed(2));
+            nextPrices[st.id] = {
+              ...existing,
+              basePrice: norm,
+              loyaltyPrice: norm,
+              storeBrandPrice: norm,
+            };
+          } else {
+            nextPrices[st.id] = existing;
+          }
+        });
+
         const updatedItem: GroceryCatalogItem = {
           ...entry.item,
           name: cleanName,
           unit: cleanUnit,
           category: editForm.category,
-          prices: {
-            food_city: {
-              ...entry.item.prices.food_city,
-              basePrice: normFc,
-              loyaltyPrice: normFc,
-              storeBrandPrice: normFc,
-            },
-            food_lion: {
-              ...entry.item.prices.food_lion,
-              basePrice: normFl,
-              loyaltyPrice: normFl,
-              storeBrandPrice: normFl,
-            },
-            walmart: {
-              ...entry.item.prices.walmart,
-              basePrice: normWm,
-              loyaltyPrice: normWm,
-              storeBrandPrice: normWm,
-            },
-          },
+          prices: nextPrices,
         };
         return {
           ...entry,
@@ -1220,6 +1725,7 @@ export default function App() {
           setCart((prev) =>
             prev.map((c) => {
               if (c.item.id !== entry.item.id) return c;
+              const existingPricing = getStorePricingEntry(c.item, targetStore);
               return {
                 ...c,
                 item: {
@@ -1229,7 +1735,7 @@ export default function App() {
                   prices: {
                     ...c.item.prices,
                     [targetStore]: {
-                      ...c.item.prices[targetStore],
+                      ...existingPricing,
                       basePrice: cleanPrice,
                       loyaltyPrice: cleanPrice,
                       storeBrandPrice: cleanPrice,
@@ -1245,13 +1751,14 @@ export default function App() {
               ...f,
               name: itemName || f.name,
               unit: structuredUnit,
-              ...(targetStore === 'food_city' ? { foodCityPrice: cleanPrice.toFixed(2) } : {}),
-              ...(targetStore === 'food_lion' ? { foodLionPrice: cleanPrice.toFixed(2) } : {}),
-              ...(targetStore === 'walmart' ? { walmartPrice: cleanPrice.toFixed(2) } : {}),
+              pricesByStore: {
+                ...f.pricesByStore,
+                [targetStore]: cleanPrice.toFixed(2),
+              },
             }));
           }
           setPriceStatusMessage(
-            `Scanned shelf tag for ${itemName || entry.item.name}: $${cleanPrice.toFixed(2)} (${structuredUnit})`
+            `Scanned shelf tag for ${itemName || entry.item.name} at ${getStoreMeta(targetStore).shortName}: $${cleanPrice.toFixed(2)} (${structuredUnit})`
           );
         } else {
           setScanTagError('Tag unclear—enter price & weight manually');
@@ -1364,10 +1871,11 @@ export default function App() {
     );
 
     // Override the scanned store's price with the exact shelf tag price
+    const baseEntry = getStorePricingEntry(baseline, targetStore);
     const updatedPrices = {
       ...baseline.prices,
       [targetStore]: {
-        ...baseline.prices[targetStore],
+        ...baseEntry,
         basePrice: Number(priceVal.toFixed(2)),
         loyaltyPrice: Number(priceVal.toFixed(2)),
         storeBrandPrice: Number(priceVal.toFixed(2)),
@@ -1688,13 +2196,13 @@ export default function App() {
       items: pricingAnalysis.lineComparisons.map((lc) => ({
         name: lc.item.name,
         qty: lc.qty,
-        foodCityUnit: lc.pricesByStore.food_city,
-        foodLionUnit: lc.pricesByStore.food_lion,
-        walmartUnit: lc.pricesByStore.walmart,
-        cheapestStore: STORE_METADATA[lc.chosenStore].shortName,
+        foodCityUnit: lc.pricesByStore.food_city ?? lc.chosenUnitPrice,
+        foodLionUnit: lc.pricesByStore.food_lion ?? lc.chosenUnitPrice,
+        walmartUnit: lc.pricesByStore.walmart ?? lc.chosenUnitPrice,
+        cheapestStore: getStoreMeta(lc.chosenStore).shortName,
       })),
     }),
-    [cart, pricingAnalysis]
+    [cart, pricingAnalysis, allStoreMetadataMap]
   );
 
   const checkedCount = cart.filter((c) => c.checked).length;
@@ -1716,7 +2224,7 @@ export default function App() {
             CartScout
           </a>
 
-          {/* Zone 2: 4 Concise Single-Line Nav Links */}
+          {/* Zone 2: Concise Single-Line Nav Links */}
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
             <button
               type="button"
@@ -1728,6 +2236,17 @@ export default function App() {
               }`}
             >
               My List & Price Compare ({cart.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => openRecipeReceiptStudio('recipes')}
+              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+                activeSection === 'recipes_receipts'
+                  ? 'text-slate-900 underline underline-offset-8 decoration-2 decoration-emerald-700'
+                  : ''
+              }`}
+            >
+              Recipe & Receipt Scanner
             </button>
             <button
               type="button"
@@ -1764,13 +2283,13 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Zone 3: Primary Action Buttons (Scan Shelf Tag + Paste/Edit List) */}
+          {/* Zone 3: Primary Action Buttons (Scan Shelf Tag + Scan Recipe + Scan Receipt) */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               disabled={isScanningTagA}
               onClick={() => startLiveCameraScan({ mode: 'slot', slot: 'A' })}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               title="Open live camera to scan a grocery shelf tag and normalize $/oz or $/fl oz"
             >
               {isScanningTagA ? (
@@ -1781,20 +2300,29 @@ export default function App() {
               ) : (
                 <>
                   <Camera className="w-3.5 h-3.5" />
-                  <span>Scan Shelf Tag</span>
+                  <span>Scan Tag</span>
                 </>
               )}
             </button>
 
             <button
               type="button"
-              onClick={() => {
-                setActiveSection('comparator');
-                setShowBulkPastePanel((v) => !v);
-              }}
-              className="hidden sm:inline-flex px-3.5 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              onClick={() => openRecipeReceiptStudio('recipes', 'recipe')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Scan a recipe into Recipe Manager and 1-click add ingredients to your list"
             >
-              {showBulkPastePanel ? 'Close List Importer' : 'Paste / Edit Full List'}
+              <BookOpen className="w-3.5 h-3.5 text-emerald-700" />
+              <span>Scan Recipe</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openRecipeReceiptStudio('receipts', 'receipt')}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Scan a store receipt to track prices and update store comparison totals"
+            >
+              <Receipt className="w-3.5 h-3.5 text-emerald-700" />
+              <span>Scan Receipt</span>
             </button>
           </div>
         </div>
@@ -1820,7 +2348,7 @@ export default function App() {
                 </span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 text-balance">
-                Food City vs. Food Lion vs. Walmart Price Optimizer
+                {activeStoreIds.map((id) => getStoreMeta(id).shortName).join(' vs. ')} Price Optimizer
               </h1>
             </div>
 
@@ -1895,6 +2423,337 @@ export default function App() {
               )}
             </div>
           </div>
+
+          {/* Active Store Filter & Store Manager Strip */}
+          <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-semibold text-slate-700 mr-1 flex items-center gap-1.5">
+                <Store className="w-3.5 h-3.5 text-emerald-700" />
+                <span>Select Stores ({activeStoreIds.length}/{allStoreList.length}):</span>
+              </span>
+
+              {allStoreList.map((st) => {
+                const isSelected = activeStoreIds.includes(st.id);
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => toggleStoreSelection(st.id)}
+                    title={`Click to ${isSelected ? 'exclude' : 'include'} ${st.name} in price comparisons`}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isSelected
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300 hover:text-slate-900'
+                    }`}
+                  >
+                    {isSelected ? (
+                      <CheckSquare className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <Square className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                    <span>{st.shortName}</span>
+                  </button>
+                );
+              })}
+
+              {activeStoreIds.length < allStoreList.length && (
+                <button
+                  type="button"
+                  onClick={selectAllAvailableStores}
+                  className="px-2.5 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Select All ({allStoreList.length})
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowStoreManager((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  showStoreManager
+                    ? 'bg-emerald-700 text-white border-emerald-700'
+                    : 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                }`}
+              >
+                <Settings2 className="w-3.5 h-3.5" />
+                <span>
+                  {showStoreManager ? 'Close Store Manager' : '+ Store Manager (Add / Select Stores)'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Collapsible Store Manager Panel: Select Active Stores, 1-Click Add Regional Chains, or Create Custom Store */}
+          {showStoreManager && (
+            <div className="p-5 bg-slate-50 border border-slate-200 rounded-xl space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <Settings2 className="w-4 h-4 text-emerald-700" />
+                    <span>Store Manager — Add More Stores & Select Active Stores</span>
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Check or uncheck which stores to compare, add regional chains in 1 click, or add any custom local store.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowStoreManager(false)}
+                  className="text-xs font-medium text-slate-500 hover:text-slate-900 inline-flex items-center gap-1"
+                >
+                  <X className="w-4 h-4" />
+                  <span>Done</span>
+                </button>
+              </div>
+
+              {storeManagerNote && (
+                <div className="px-3 py-2 text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center justify-between gap-2">
+                  <span>{storeManagerNote}</span>
+                  <button
+                    type="button"
+                    onClick={() => setStoreManagerNote(null)}
+                    className="text-emerald-700 hover:text-emerald-950"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                {/* Left 7 Columns: Active Store Checkboxes + 1-Click Popular Chain Presets */}
+                <div className="lg:col-span-7 space-y-4">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-800">
+                        1. Select Which Stores to Compare ({activeStoreIds.length} Selected)
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={selectAllAvailableStores}
+                          className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                        >
+                          Select All
+                        </button>
+                        <span className="text-slate-300">·</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedStoreIds([...DEFAULT_STORE_IDS]);
+                            setStoreManagerNote('Reset selection to Food City, Food Lion & Walmart.');
+                          }}
+                          className="text-[11px] font-medium text-slate-600 hover:text-slate-900 hover:underline"
+                        >
+                          Default 3 Only
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {allStoreList.map((st) => {
+                        const isSelected = activeStoreIds.includes(st.id);
+                        const branch = getStoreBranch(st.id, currentRegion);
+                        return (
+                          <div
+                            key={st.id}
+                            className={`p-3 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
+                              isSelected
+                                ? 'bg-white border-emerald-500 shadow-2xs'
+                                : 'bg-white/60 border-slate-200 opacity-75'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => toggleStoreSelection(st.id)}
+                              className="flex items-start gap-2.5 text-left flex-1 cursor-pointer"
+                            >
+                              {isSelected ? (
+                                <CheckSquare className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                              ) : (
+                                <Square className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                              )}
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-slate-900 truncate">
+                                  {st.name}
+                                </div>
+                                <div className="text-[11px] text-slate-500 truncate">
+                                  {st.loyaltyName} · {branch.distanceMiles.toFixed(1)} mi
+                                </div>
+                              </div>
+                            </button>
+
+                            {st.isCustom && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveCustomStore(st.id)}
+                                title={`Remove ${st.name}`}
+                                aria-label={`Remove ${st.name}`}
+                                className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors shrink-0"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Quick-Add Regional Grocery Chains */}
+                  <div className="space-y-2 pt-2 border-t border-slate-200">
+                    <span className="text-xs font-bold text-slate-800 block">
+                      2. Quick-Add Popular Grocery Stores (1-Click)
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {PRESET_ADDITIONAL_STORES.map((preset) => {
+                        const alreadyAdded = Boolean(allStoreMetadataMap[preset.id]);
+                        const alreadySelected = activeStoreIds.includes(preset.id);
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => handleAddPresetStore(preset)}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                              alreadyAdded && alreadySelected
+                                ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                                : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            {alreadyAdded && alreadySelected ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-700" />
+                            ) : (
+                              <Plus className="w-3.5 h-3.5 text-emerald-700" />
+                            )}
+                            <span>{preset.shortName}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right 5 Columns: Add Any Custom Store Form */}
+                <form
+                  onSubmit={handleCreateCustomStore}
+                  className="lg:col-span-5 bg-white p-4 rounded-xl border border-slate-200 space-y-3"
+                >
+                  <div className="text-xs font-bold text-slate-900">
+                    3. Add Custom Store
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Store Name *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={newStoreName}
+                        onChange={(e) => setNewStoreName(e.target.value)}
+                        placeholder="e.g. Trader Joe's, Costco"
+                        className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-md focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-600"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Column Short Label
+                      </label>
+                      <input
+                        type="text"
+                        value={newStoreShortName}
+                        onChange={(e) => setNewStoreShortName(e.target.value)}
+                        placeholder="e.g. Trader Joe's"
+                        className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-md focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-600"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Loyalty / Promo Label
+                      </label>
+                      <input
+                        type="text"
+                        value={newStoreLoyalty}
+                        onChange={(e) => setNewStoreLoyalty(e.target.value)}
+                        placeholder="e.g. Member Price / Weekly Ad"
+                        className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-md focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-600"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Store Brand Prefix
+                      </label>
+                      <input
+                        type="text"
+                        value={newStoreBrandPrefix}
+                        onChange={(e) => setNewStoreBrandPrefix(e.target.value)}
+                        placeholder="e.g. Kirkland / Private Label"
+                        className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-md focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-600"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Distance (Miles)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0.1"
+                        value={newStoreDistance}
+                        onChange={(e) => setNewStoreDistance(e.target.value)}
+                        className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-300 rounded-md focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-600"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Typical Price Level
+                      </label>
+                      <select
+                        value={newStorePriceFactor}
+                        onChange={(e) => setNewStorePriceFactor(e.target.value)}
+                        className="w-full px-2 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-md focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-600"
+                      >
+                        <option value="0.91">Discount / Club (-9% vs. Walmart)</option>
+                        <option value="0.96">Value Grocer (-4% vs. Walmart)</option>
+                        <option value="1.00">Everyday Low (Matches Walmart)</option>
+                        <option value="1.03">Standard Supermarket (+3%)</option>
+                        <option value="1.08">Specialty / Local Market (+8%)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Street Address (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={newStoreAddress}
+                      onChange={(e) => setNewStoreAddress(e.target.value)}
+                      placeholder={`e.g. 500 Main St, ${currentRegion.city}, ${currentRegion.state}`}
+                      className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-md focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-600"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={!newStoreName.trim()}
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-4 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Store & Select for Comparison</span>
+                  </button>
+                </form>
+              </div>
+            </div>
+          )}
 
           {/* Strategy Mode Selector Bar + Pricing Toggles */}
           <div className="pt-4 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -1983,6 +2842,7 @@ export default function App() {
         {(
           [
             { id: 'comparator', label: `My List (${cart.length})` },
+            { id: 'recipes_receipts', label: 'Recipes & Receipts' },
             { id: 'catalog', label: 'Aisle Catalog' },
             { id: 'visualizer', label: '1K/2K/4K Studio' },
             { id: 'advisor', label: 'Gemini Chat' },
@@ -2004,26 +2864,53 @@ export default function App() {
 
         <button
           type="button"
-          onClick={() => startLiveCameraScan({ mode: 'slot', slot: 'A' })}
+          onClick={() => setShowStoreManager((v) => !v)}
+          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 border border-slate-300 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Settings2 className="w-3.5 h-3.5 text-emerald-700" />
+          <span>Stores ({activeStoreIds.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => openRecipeReceiptStudio('recipes', 'recipe')}
           className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-300 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <Camera className="w-3.5 h-3.5 text-emerald-700" />
-          <span>Scan Tag</span>
+          <BookOpen className="w-3.5 h-3.5 text-emerald-700" />
+          <span>Scan Recipe</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => openRecipeReceiptStudio('receipts', 'receipt')}
+          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-300 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Receipt className="w-3.5 h-3.5 text-emerald-700" />
+          <span>Scan Receipt</span>
         </button>
       </div>
 
       {/* Main Content Container */}
       <main className="flex-1 max-w-[1360px] w-full mx-auto px-6 py-8 space-y-8">
-        {/* Top 3-Store Scoreboard Strip */}
-        <section aria-label="Store Totals Overview" className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        {/* Top Selected Stores Scoreboard Strip */}
+        <section
+          aria-label="Store Totals Overview"
+          className={`grid grid-cols-1 ${
+            pricingAnalysis.singleStoreTotals.length === 1
+              ? 'md:grid-cols-1'
+              : pricingAnalysis.singleStoreTotals.length === 2
+              ? 'md:grid-cols-2'
+              : pricingAnalysis.singleStoreTotals.length >= 4
+              ? 'md:grid-cols-2 lg:grid-cols-4'
+              : 'md:grid-cols-3'
+          } gap-5`}
+        >
           {pricingAnalysis.singleStoreTotals.map((storeSummary) => {
             const isBestOverall =
               pricingAnalysis.cheapestSingleStore.storeId === storeSummary.storeId;
-            const splitBucketCount =
-              pricingAnalysis.buckets[storeSummary.storeId].length;
-            const splitBucketSubtotal = pricingAnalysis.buckets[
-              storeSummary.storeId
-            ].reduce((s, i) => s + i.lineTotal, 0);
+            const bucketArr = pricingAnalysis.buckets[storeSummary.storeId] || [];
+            const splitBucketCount = bucketArr.length;
+            const splitBucketSubtotal = bucketArr.reduce((s, i) => s + i.lineTotal, 0);
 
             return (
               <div
@@ -2138,7 +3025,7 @@ export default function App() {
                       type="button"
                       disabled={isScanningTagA}
                       onClick={() => startLiveCameraScan({ mode: 'slot', slot: 'A' })}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       title="Open live camera to scan a retail shelf tag and normalize $/oz or $/fl oz"
                     >
                       {isScanningTagA ? (
@@ -2152,6 +3039,26 @@ export default function App() {
                           <span>Scan Tag</span>
                         </>
                       )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openRecipeReceiptStudio('recipes')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      title="Open Recipe Scanner & Manager to 1-click add recipe ingredients to your list"
+                    >
+                      <BookOpen className="w-3.5 h-3.5 text-emerald-700" />
+                      <span>Scan Recipe / Manager</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openRecipeReceiptStudio('receipts')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      title="Open Receipt Scanner to track prices and update store shelf prices"
+                    >
+                      <Receipt className="w-3.5 h-3.5 text-emerald-700" />
+                      <span>Scan Receipt / Track Prices</span>
                     </button>
 
                     <button
@@ -2177,15 +3084,7 @@ export default function App() {
                       }`}
                     >
                       <FileText className="w-3.5 h-3.5" />
-                      <span>{showBulkPastePanel ? 'Hide Bulk List Editor' : 'Paste / Type Multi-Line List'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveSection('catalog')}
-                      className="px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                    >
-                      + Pick from Catalog
+                      <span>{showBulkPastePanel ? 'Hide Bulk List Editor' : 'Paste List'}</span>
                     </button>
                   </div>
                 </div>
@@ -2467,9 +3366,11 @@ export default function App() {
                               onChange={(e) => setTagStoreA(e.target.value as StoreId)}
                               className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                             >
-                              <option value="walmart">Walmart</option>
-                              <option value="food_lion">Food Lion</option>
-                              <option value="food_city">Food City</option>
+                              {allStoreList.map((st) => (
+                                <option key={st.id} value={st.id}>
+                                  {st.shortName}
+                                </option>
+                              ))}
                             </select>
                           </div>
 
@@ -2672,9 +3573,11 @@ export default function App() {
                                 onChange={(e) => setTagStoreB(e.target.value as StoreId)}
                                 className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                               >
-                                <option value="food_lion">Food Lion</option>
-                                <option value="food_city">Food City</option>
-                                <option value="walmart">Walmart</option>
+                                {allStoreList.map((st) => (
+                                  <option key={st.id} value={st.id}>
+                                    {st.shortName}
+                                  </option>
+                                ))}
                               </select>
                             </div>
 
@@ -3089,9 +3992,11 @@ export default function App() {
                           <th className="py-3 pl-5 pr-2 w-8">Done</th>
                           <th className="py-3 px-2">Grocery Item</th>
                           <th className="py-3 px-2 text-center">Qty</th>
-                          <th className="py-3 px-3 text-right">Food City</th>
-                          <th className="py-3 px-3 text-right">Food Lion</th>
-                          <th className="py-3 px-3 text-right">Walmart</th>
+                          {activeStoreIds.map((sId) => (
+                            <th key={sId} className="py-3 px-3 text-right">
+                              {getStoreMeta(sId).shortName}
+                            </th>
+                          ))}
                           <th className="py-3 px-3 text-right">
                             {strategyMode === 'best_overall'
                               ? `Winner (${pricingAnalysis.cheapestSingleStore.meta.shortName})`
@@ -3117,7 +4022,7 @@ export default function App() {
                           if (isEditing) {
                             return (
                               <tr key={item.id} className="bg-emerald-50/40">
-                                <td colSpan={8} className="p-4">
+                                <td colSpan={activeStoreIds.length + 5} className="p-4">
                                   <div className="space-y-3">
                                     <div className="flex flex-wrap items-center justify-between gap-2">
                                       <span className="text-xs font-bold text-slate-900">
@@ -3231,62 +4136,32 @@ export default function App() {
                                     </div>
 
                                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                                      <div>
-                                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                                          Food City Unit Price ($)
-                                        </label>
-                                        <input
-                                          type="number"
-                                          step="0.01"
-                                          min="0.05"
-                                          value={editForm.foodCityPrice}
-                                          onChange={(e) =>
-                                            setEditForm((f) => ({
-                                              ...f,
-                                              foodCityPrice: e.target.value,
-                                            }))
-                                          }
-                                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-                                        />
-                                      </div>
-
-                                      <div>
-                                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                                          Food Lion Unit Price ($)
-                                        </label>
-                                        <input
-                                          type="number"
-                                          step="0.01"
-                                          min="0.05"
-                                          value={editForm.foodLionPrice}
-                                          onChange={(e) =>
-                                            setEditForm((f) => ({
-                                              ...f,
-                                              foodLionPrice: e.target.value,
-                                            }))
-                                          }
-                                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-                                        />
-                                      </div>
-
-                                      <div>
-                                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                                          Walmart Unit Price ($)
-                                        </label>
-                                        <input
-                                          type="number"
-                                          step="0.01"
-                                          min="0.05"
-                                          value={editForm.walmartPrice}
-                                          onChange={(e) =>
-                                            setEditForm((f) => ({
-                                              ...f,
-                                              walmartPrice: e.target.value,
-                                            }))
-                                          }
-                                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-                                        />
-                                      </div>
+                                      {activeStoreIds.map((sId) => {
+                                        const stMeta = getStoreMeta(sId);
+                                        return (
+                                          <div key={sId}>
+                                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                              {stMeta.shortName} Unit Price ($)
+                                            </label>
+                                            <input
+                                              type="number"
+                                              step="0.01"
+                                              min="0.05"
+                                              value={editForm.pricesByStore[sId] ?? ''}
+                                              onChange={(e) =>
+                                                setEditForm((f) => ({
+                                                  ...f,
+                                                  pricesByStore: {
+                                                    ...f.pricesByStore,
+                                                    [sId]: e.target.value,
+                                                  },
+                                                }))
+                                              }
+                                              className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                                            />
+                                          </div>
+                                        );
+                                      })}
                                     </div>
 
                                     <div className="flex items-center justify-end gap-2 pt-2">
@@ -3346,7 +4221,7 @@ export default function App() {
                                     }`}
                                   >
                                     {useStoreBrands
-                                      ? item.prices[chosenStore].storeBrandName
+                                      ? getStorePricingEntry(item, chosenStore).storeBrandName
                                       : item.name}
                                   </span>
                                   {row.isCategoryBestValue && (
@@ -3412,40 +4287,38 @@ export default function App() {
                               </td>
 
                               {/* Store Columns (Tap any cell to edit exact shelf price) */}
-                              {(['food_city', 'food_lion', 'walmart'] as StoreId[]).map(
-                                (sId) => {
-                                  const unitP = pricesByStore[sId];
-                                  const totalP = unitP * qty;
-                                  const isLowest = cheapestAutoStore === sId;
-                                  const promo = item.prices[sId].promoLabel;
+                              {activeStoreIds.map((sId) => {
+                                const unitP = pricesByStore[sId];
+                                const totalP = unitP * qty;
+                                const isLowest = cheapestAutoStore === sId;
+                                const promo = getStorePricingEntry(item, sId).promoLabel;
 
-                                  return (
-                                    <td
-                                      key={sId}
-                                      onClick={() =>
-                                        startEditingRow({
-                                          item,
-                                          qty,
-                                          pinnedStore: row.pinnedStore,
-                                          checked,
-                                        })
-                                      }
-                                      title="Click to edit shelf price"
-                                      className={`py-3 px-3 text-right font-mono tabular-nums cursor-pointer hover:bg-slate-100/80 transition-colors ${
-                                        isLowest
-                                          ? 'text-emerald-700 font-semibold bg-emerald-50/30'
-                                          : 'text-slate-700'
-                                      }`}
-                                    >
-                                      <div>${totalP.toFixed(2)}</div>
-                                      <div className="text-[11px] text-slate-400">
-                                        ${unitP.toFixed(2)}/ea
-                                        {promo ? ` · ${promo}` : ''}
-                                      </div>
-                                    </td>
-                                  );
-                                }
-                              )}
+                                return (
+                                  <td
+                                    key={sId}
+                                    onClick={() =>
+                                      startEditingRow({
+                                        item,
+                                        qty,
+                                        pinnedStore: row.pinnedStore,
+                                        checked,
+                                      })
+                                    }
+                                    title="Click to edit shelf price"
+                                    className={`py-3 px-3 text-right font-mono tabular-nums cursor-pointer hover:bg-slate-100/80 transition-colors ${
+                                      isLowest
+                                        ? 'text-emerald-700 font-semibold bg-emerald-50/30'
+                                        : 'text-slate-700'
+                                    }`}
+                                  >
+                                    <div>${totalP.toFixed(2)}</div>
+                                    <div className="text-[11px] text-slate-400">
+                                      ${unitP.toFixed(2)}/ea
+                                      {promo ? ` · ${promo}` : ''}
+                                    </div>
+                                  </td>
+                                );
+                              })}
 
                               {/* Active Strategy Selection Column */}
                               <td className="py-3 px-3 text-right">
@@ -3456,7 +4329,7 @@ export default function App() {
                                       pricesByStore[bestOverallStoreId] * qty
                                     ).toFixed(2)}
                                     <div className="text-[11px] font-sans font-normal text-slate-500">
-                                      at {STORE_METADATA[bestOverallStoreId].shortName}
+                                      at {getStoreMeta(bestOverallStoreId).shortName}
                                     </div>
                                   </div>
                                 ) : (
@@ -3473,21 +4346,15 @@ export default function App() {
                                       className="text-xs font-medium bg-slate-100 border border-slate-200 rounded-md px-2 py-1 text-slate-800 focus:outline-none focus:ring-1 focus:ring-emerald-600"
                                     >
                                       <option value="auto">
-                                        Auto ({STORE_METADATA[cheapestAutoStore].shortName}{' '}
+                                        Auto ({getStoreMeta(cheapestAutoStore).shortName}{' '}
                                         ${(pricesByStore[cheapestAutoStore] * qty).toFixed(2)})
                                       </option>
-                                      <option value="food_city">
-                                        Pin Food City ($
-                                        {(pricesByStore.food_city * qty).toFixed(2)})
-                                      </option>
-                                      <option value="food_lion">
-                                        Pin Food Lion ($
-                                        {(pricesByStore.food_lion * qty).toFixed(2)})
-                                      </option>
-                                      <option value="walmart">
-                                        Pin Walmart ($
-                                        {(pricesByStore.walmart * qty).toFixed(2)})
-                                      </option>
+                                      {activeStoreIds.map((sId) => (
+                                        <option key={sId} value={sId}>
+                                          Pin {getStoreMeta(sId).shortName} ($
+                                          {(pricesByStore[sId] * qty).toFixed(2)})
+                                        </option>
+                                      ))}
                                     </select>
                                   </div>
                                 )}
@@ -3565,84 +4432,82 @@ export default function App() {
                     Individual Store Shopping Checklists (ZIP {zipCode})
                   </h3>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    {(['food_city', 'food_lion', 'walmart'] as StoreId[]).map(
-                      (sId) => {
-                        const bucketItems = pricingAnalysis.buckets[sId];
-                        const meta = STORE_METADATA[sId];
-                        const branch = currentRegion.branches[sId];
-                        const bucketSub = bucketItems.reduce(
-                          (acc, i) => acc + i.lineTotal,
-                          0
-                        );
+                    {activeStoreIds.map((sId) => {
+                      const bucketItems = pricingAnalysis.buckets[sId] || [];
+                      const meta = getStoreMeta(sId);
+                      const branch = getStoreBranch(sId, currentRegion);
+                      const bucketSub = bucketItems.reduce(
+                        (acc, i) => acc + i.lineTotal,
+                        0
+                      );
 
-                        return (
-                          <div
-                            key={sId}
-                            className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col justify-between"
-                          >
-                            <div>
-                              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
-                                <div>
-                                  <h4 className="text-sm font-bold text-slate-900">
-                                    {meta.shortName}
-                                  </h4>
-                                  <p className="text-[11px] text-slate-500">
-                                    {branch.distanceMiles.toFixed(1)} mi · {bucketItems.length} items
-                                  </p>
-                                </div>
-                                <span className="font-mono text-sm font-bold text-slate-900 tabular-nums">
-                                  ${bucketSub.toFixed(2)}
-                                </span>
-                              </div>
-
-                              {bucketItems.length === 0 ? (
-                                <p className="text-xs text-slate-400 py-6 text-center">
-                                  No items cheapest at {meta.shortName} for this trip.
+                      return (
+                        <div
+                          key={sId}
+                          className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col justify-between"
+                        >
+                          <div>
+                            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                              <div>
+                                <h4 className="text-sm font-bold text-slate-900">
+                                  {meta.shortName}
+                                </h4>
+                                <p className="text-[11px] text-slate-500">
+                                  {branch.distanceMiles.toFixed(1)} mi · {bucketItems.length} items
                                 </p>
-                              ) : (
-                                <ul className="divide-y divide-slate-100 my-2 text-xs">
-                                  {bucketItems.map((bi) => (
-                                    <li
-                                      key={bi.item.id}
-                                      className="py-2 flex items-center justify-between gap-2"
-                                    >
-                                      <button
-                                        type="button"
-                                        onClick={() => toggleItemChecked(bi.item.id)}
-                                        className={`text-left truncate flex items-center gap-1.5 ${
-                                          bi.checked
-                                            ? 'line-through text-slate-400'
-                                            : 'text-slate-800'
-                                        }`}
-                                      >
-                                        {bi.checked ? (
-                                          <CheckSquare className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                                        ) : (
-                                          <Square className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                        )}
-                                        <span className="truncate">
-                                          {bi.qty}× {bi.item.name}
-                                        </span>
-                                      </button>
-                                      <span className="font-mono font-medium text-slate-900 tabular-nums shrink-0">
-                                        ${bi.lineTotal.toFixed(2)}
-                                      </span>
-                                    </li>
-                                  ))}
-                                </ul>
-                              )}
-                            </div>
-
-                            <div className="pt-3 border-t border-slate-100 text-[11px] text-slate-500 flex items-center justify-between">
-                              <span>{branch.loyaltyProgram}</span>
-                              <span className="font-mono">
-                                Tax {(branch.taxRate * 100).toFixed(1)}%
+                              </div>
+                              <span className="font-mono text-sm font-bold text-slate-900 tabular-nums">
+                                ${bucketSub.toFixed(2)}
                               </span>
                             </div>
+
+                            {bucketItems.length === 0 ? (
+                              <p className="text-xs text-slate-400 py-6 text-center">
+                                No items cheapest at {meta.shortName} for this trip.
+                              </p>
+                            ) : (
+                              <ul className="divide-y divide-slate-100 my-2 text-xs">
+                                {bucketItems.map((bi) => (
+                                  <li
+                                    key={bi.item.id}
+                                    className="py-2 flex items-center justify-between gap-2"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleItemChecked(bi.item.id)}
+                                      className={`text-left truncate flex items-center gap-1.5 ${
+                                        bi.checked
+                                          ? 'line-through text-slate-400'
+                                          : 'text-slate-800'
+                                      }`}
+                                    >
+                                      {bi.checked ? (
+                                        <CheckSquare className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                                      ) : (
+                                        <Square className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                      )}
+                                      <span className="truncate">
+                                        {bi.qty}× {bi.item.name}
+                                      </span>
+                                    </button>
+                                    <span className="font-mono font-medium text-slate-900 tabular-nums shrink-0">
+                                      ${bi.lineTotal.toFixed(2)}
+                                    </span>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
                           </div>
-                        );
-                      }
-                    )}
+
+                          <div className="pt-3 border-t border-slate-100 text-[11px] text-slate-500 flex items-center justify-between">
+                            <span>{branch.loyaltyProgram}</span>
+                            <span className="font-mono">
+                              Tax {(branch.taxRate * 100).toFixed(1)}%
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -3785,25 +4650,39 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
+                        setShowStoreManager(true);
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Add / Select</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
                         if (!isEditingAddresses) {
-                          setAddressDraft({
-                            food_city_name: currentRegion.branches.food_city.storeName,
-                            food_city_addr: currentRegion.branches.food_city.address,
-                            food_city_dist: String(currentRegion.branches.food_city.distanceMiles),
-                            food_lion_name: currentRegion.branches.food_lion.storeName,
-                            food_lion_addr: currentRegion.branches.food_lion.address,
-                            food_lion_dist: String(currentRegion.branches.food_lion.distanceMiles),
-                            walmart_name: currentRegion.branches.walmart.storeName,
-                            walmart_addr: currentRegion.branches.walmart.address,
-                            walmart_dist: String(currentRegion.branches.walmart.distanceMiles),
+                          const nextDraft: Record<
+                            string,
+                            { name: string; addr: string; dist: string }
+                          > = {};
+                          activeStoreIds.forEach((sId) => {
+                            const br = getStoreBranch(sId, currentRegion);
+                            nextDraft[sId] = {
+                              name: br.storeName,
+                              addr: br.address,
+                              dist: String(br.distanceMiles),
+                            };
                           });
+                          setAddressDraft(nextDraft);
                         }
                         setIsEditingAddresses((v) => !v);
                       }}
                       className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-slate-100 rounded-md transition-colors"
                     >
                       <Pencil className="w-3 h-3" />
-                      <span>{isEditingAddresses ? 'Cancel' : 'Edit Stores'}</span>
+                      <span>{isEditingAddresses ? 'Cancel' : 'Edit Addresses'}</span>
                     </button>
 
                     <button
@@ -3821,155 +4700,87 @@ export default function App() {
 
                 {isEditingAddresses ? (
                   <div className="space-y-3 pt-2 border-t border-slate-100 text-xs">
-                    {/* Food City Editor */}
-                    <div className="space-y-1">
-                      <label className="font-semibold text-slate-800 block">
-                        Food City Store & Street Address
-                      </label>
-                      <input
-                        type="text"
-                        value={addressDraft.food_city_name}
-                        onChange={(e) =>
-                          setAddressDraft((d) => ({ ...d, food_city_name: e.target.value }))
-                        }
-                        placeholder="Store Name"
-                        className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md"
-                      />
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={addressDraft.food_city_addr}
-                          onChange={(e) =>
-                            setAddressDraft((d) => ({ ...d, food_city_addr: e.target.value }))
-                          }
-                          placeholder="Full Street Address"
-                          className="flex-1 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md"
-                        />
-                        <input
-                          type="number"
-                          step="0.1"
-                          min="0.1"
-                          value={addressDraft.food_city_dist}
-                          onChange={(e) =>
-                            setAddressDraft((d) => ({ ...d, food_city_dist: e.target.value }))
-                          }
-                          placeholder="Miles"
-                          className="w-16 px-2 py-1.5 font-mono bg-slate-50 border border-slate-200 rounded-md"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Food Lion Editor */}
-                    <div className="space-y-1">
-                      <label className="font-semibold text-slate-800 block">
-                        Food Lion Store & Street Address
-                      </label>
-                      <input
-                        type="text"
-                        value={addressDraft.food_lion_name}
-                        onChange={(e) =>
-                          setAddressDraft((d) => ({ ...d, food_lion_name: e.target.value }))
-                        }
-                        placeholder="Store Name"
-                        className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md"
-                      />
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={addressDraft.food_lion_addr}
-                          onChange={(e) =>
-                            setAddressDraft((d) => ({ ...d, food_lion_addr: e.target.value }))
-                          }
-                          placeholder="Full Street Address"
-                          className="flex-1 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md"
-                        />
-                        <input
-                          type="number"
-                          step="0.1"
-                          min="0.1"
-                          value={addressDraft.food_lion_dist}
-                          onChange={(e) =>
-                            setAddressDraft((d) => ({ ...d, food_lion_dist: e.target.value }))
-                          }
-                          placeholder="Miles"
-                          className="w-16 px-2 py-1.5 font-mono bg-slate-50 border border-slate-200 rounded-md"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Walmart Editor */}
-                    <div className="space-y-1">
-                      <label className="font-semibold text-slate-800 block">
-                        Walmart Store & Street Address
-                      </label>
-                      <input
-                        type="text"
-                        value={addressDraft.walmart_name}
-                        onChange={(e) =>
-                          setAddressDraft((d) => ({ ...d, walmart_name: e.target.value }))
-                        }
-                        placeholder="Store Name"
-                        className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md"
-                      />
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={addressDraft.walmart_addr}
-                          onChange={(e) =>
-                            setAddressDraft((d) => ({ ...d, walmart_addr: e.target.value }))
-                          }
-                          placeholder="Full Street Address"
-                          className="flex-1 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md"
-                        />
-                        <input
-                          type="number"
-                          step="0.1"
-                          min="0.1"
-                          value={addressDraft.walmart_dist}
-                          onChange={(e) =>
-                            setAddressDraft((d) => ({ ...d, walmart_dist: e.target.value }))
-                          }
-                          placeholder="Miles"
-                          className="w-16 px-2 py-1.5 font-mono bg-slate-50 border border-slate-200 rounded-md"
-                        />
-                      </div>
-                    </div>
+                    {activeStoreIds.map((sId) => {
+                      const meta = getStoreMeta(sId);
+                      const draftEntry = addressDraft[sId] || {
+                        name: meta.name,
+                        addr: '',
+                        dist: '2.0',
+                      };
+                      return (
+                        <div key={sId} className="space-y-1">
+                          <label className="font-semibold text-slate-800 block">
+                            {meta.shortName} Store & Street Address
+                          </label>
+                          <input
+                            type="text"
+                            value={draftEntry.name}
+                            onChange={(e) =>
+                              setAddressDraft((d) => ({
+                                ...d,
+                                [sId]: { ...draftEntry, name: e.target.value },
+                              }))
+                            }
+                            placeholder="Store Name"
+                            className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md"
+                          />
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={draftEntry.addr}
+                              onChange={(e) =>
+                                setAddressDraft((d) => ({
+                                  ...d,
+                                  [sId]: { ...draftEntry, addr: e.target.value },
+                                }))
+                              }
+                              placeholder="Full Street Address"
+                              className="flex-1 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md"
+                            />
+                            <input
+                              type="number"
+                              step="0.1"
+                              min="0.1"
+                              value={draftEntry.dist}
+                              onChange={(e) =>
+                                setAddressDraft((d) => ({
+                                  ...d,
+                                  [sId]: { ...draftEntry, dist: e.target.value },
+                                }))
+                              }
+                              placeholder="Miles"
+                              className="w-16 px-2 py-1.5 font-mono bg-slate-50 border border-slate-200 rounded-md"
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
 
                     <button
                       type="button"
                       onClick={() => {
+                        const updatedBranches: Record<string, StoreBranch> = {
+                          ...currentRegion.branches,
+                        };
+                        activeStoreIds.forEach((sId) => {
+                          const existingBr = getStoreBranch(sId, currentRegion);
+                          const draftEntry = addressDraft[sId];
+                          if (draftEntry) {
+                            updatedBranches[sId] = {
+                              ...existingBr,
+                              storeName:
+                                draftEntry.name.trim() || getStoreMeta(sId).name,
+                              address: draftEntry.addr.trim(),
+                              distanceMiles: Math.max(
+                                0.1,
+                                parseFloat(draftEntry.dist) || existingBr.distanceMiles
+                              ),
+                            };
+                          }
+                        });
                         const updated: ZipRegion = {
                           ...currentRegion,
-                          branches: {
-                            food_city: {
-                              ...currentRegion.branches.food_city,
-                              storeName: addressDraft.food_city_name.trim() || 'Food City',
-                              address: addressDraft.food_city_addr.trim(),
-                              distanceMiles: Math.max(
-                                0.1,
-                                parseFloat(addressDraft.food_city_dist) || 1.5
-                              ),
-                            },
-                            food_lion: {
-                              ...currentRegion.branches.food_lion,
-                              storeName: addressDraft.food_lion_name.trim() || 'Food Lion',
-                              address: addressDraft.food_lion_addr.trim(),
-                              distanceMiles: Math.max(
-                                0.1,
-                                parseFloat(addressDraft.food_lion_dist) || 1.5
-                              ),
-                            },
-                            walmart: {
-                              ...currentRegion.branches.walmart,
-                              storeName:
-                                addressDraft.walmart_name.trim() || 'Walmart Supercenter',
-                              address: addressDraft.walmart_addr.trim(),
-                              distanceMiles: Math.max(
-                                0.1,
-                                parseFloat(addressDraft.walmart_dist) || 2.0
-                              ),
-                            },
-                          },
+                          branches: updatedBranches,
                         };
                         setCustomRegions((prev) => ({
                           ...prev,
@@ -3984,8 +4795,8 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-100 text-xs">
-                    {(['food_city', 'food_lion', 'walmart'] as StoreId[]).map((sId) => {
-                      const br = currentRegion.branches[sId];
+                    {activeStoreIds.map((sId) => {
+                      const br = getStoreBranch(sId, currentRegion);
                       return (
                         <div key={sId} className="py-2.5 first:pt-0 last:pb-0">
                           <div className="flex items-center justify-between font-semibold text-slate-800">
@@ -4006,6 +4817,25 @@ export default function App() {
           </div>
         )}
 
+        {/* SECTION 1B: RECIPE SCANNER & MANAGER + RECEIPT PRICE TRACKER */}
+        {activeSection === 'recipes_receipts' && (
+          <RecipeAndReceiptStudio
+            apiBaseResolver={getApiEndpoint}
+            activeStoreIds={activeStoreIds}
+            allStoreList={allStoreList}
+            getStoreMeta={getStoreMeta}
+            getEffectiveUnitPrice={getEffectiveUnitPrice}
+            catalogItems={catalogItems}
+            onAddIngredientsToCart={handleAddRecipeIngredientsToCart}
+            onSyncReceiptPricesToStore={handleSyncReceiptPricesToStore}
+            onAddSingleReceiptItemToCart={handleAddSingleReceiptItemToCart}
+            onNavigateToList={() => setActiveSection('comparator')}
+            initialSubTab={studioSubTab}
+            autoStartScanner={autoStartScanner}
+            onClearAutoStartScanner={() => setAutoStartScanner(null)}
+          />
+        )}
+
         {/* SECTION 2: AISLE CATALOG BROWSER */}
         {activeSection === 'catalog' && (
           <section className="space-y-6">
@@ -4015,7 +4845,7 @@ export default function App() {
                   Regional Grocery Aisle Catalog (ZIP {zipCode})
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Compare shelf & loyalty prices across Food City, Food Lion, and Walmart before adding or removing items from your list.
+                  Compare shelf & loyalty prices across {activeStoreIds.map((id) => getStoreMeta(id).shortName).join(', ')} before adding or removing items from your list.
                 </p>
               </div>
 
@@ -4063,10 +4893,12 @@ export default function App() {
               {(() => {
                 // Compute normalized unit rates & category Best Value across filteredCatalog
                 const catalogWithNorm = filteredCatalog.map((item) => {
-                  const fcP = getEffectiveUnitPrice(item, 'food_city');
-                  const flP = getEffectiveUnitPrice(item, 'food_lion');
-                  const wmP = getEffectiveUnitPrice(item, 'walmart');
-                  const minP = Math.min(fcP, flP, wmP);
+                  const storePrices = activeStoreIds.map((sId) => ({
+                    storeId: sId,
+                    shortName: getStoreMeta(sId).shortName,
+                    price: getEffectiveUnitPrice(item, sId),
+                  }));
+                  const minP = Math.min(...storePrices.map((sp) => sp.price));
                   const pkg = parseCatalogUnitString(item.unit, item.category);
                   const norm = normalizeShelfTagPrice({
                     totalPrice: minP,
@@ -4074,7 +4906,7 @@ export default function App() {
                     unitAmount: pkg.unitAmount,
                     unitType: pkg.unitType,
                   });
-                  return { item, fcP, flP, wmP, minP, norm };
+                  return { item, storePrices, minP, norm };
                 });
 
                 const catStats = new Map<
@@ -4105,7 +4937,7 @@ export default function App() {
                   }
                 });
 
-                return catalogWithNorm.map(({ item, fcP, flP, wmP, minP, norm }) => {
+                return catalogWithNorm.map(({ item, storePrices, minP, norm }) => {
                   const inCart = cart.find((c) => c.item.id === item.id);
                   const key = `${item.category}::${norm.family}`;
                   const st = catStats.get(key);
@@ -4136,7 +4968,7 @@ export default function App() {
                         </div>
                         <h3 className="text-base font-semibold text-slate-900 mt-1">
                           {useStoreBrands
-                            ? item.prices.walmart.storeBrandName
+                            ? getStorePricingEntry(item, activeStoreIds[0] || 'walmart').storeBrandName
                             : item.name}
                         </h3>
                         {norm.isValid && (
@@ -4147,44 +4979,21 @@ export default function App() {
                         )}
 
                         <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-3 gap-2 text-xs font-mono tabular-nums">
-                          <div
-                            className={`p-2 rounded-lg border ${
-                              fcP === minP
-                                ? 'bg-emerald-50/60 border-emerald-300 text-emerald-900 font-semibold'
-                                : 'bg-slate-50 border-slate-200/70 text-slate-700'
-                            }`}
-                          >
-                            <div className="font-sans text-[11px] text-slate-500">
-                              Food City
+                          {storePrices.map((sp) => (
+                            <div
+                              key={sp.storeId}
+                              className={`p-2 rounded-lg border ${
+                                sp.price === minP
+                                  ? 'bg-emerald-50/60 border-emerald-300 text-emerald-900 font-semibold'
+                                  : 'bg-slate-50 border-slate-200/70 text-slate-700'
+                              }`}
+                            >
+                              <div className="font-sans text-[11px] text-slate-500 truncate">
+                                {sp.shortName}
+                              </div>
+                              <div className="mt-0.5">${sp.price.toFixed(2)}</div>
                             </div>
-                            <div className="mt-0.5">${fcP.toFixed(2)}</div>
-                          </div>
-
-                          <div
-                            className={`p-2 rounded-lg border ${
-                              flP === minP
-                                ? 'bg-emerald-50/60 border-emerald-300 text-emerald-900 font-semibold'
-                                : 'bg-slate-50 border-slate-200/70 text-slate-700'
-                            }`}
-                          >
-                            <div className="font-sans text-[11px] text-slate-500">
-                              Food Lion
-                            </div>
-                            <div className="mt-0.5">${flP.toFixed(2)}</div>
-                          </div>
-
-                          <div
-                            className={`p-2 rounded-lg border ${
-                              wmP === minP
-                                ? 'bg-emerald-50/60 border-emerald-300 text-emerald-900 font-semibold'
-                                : 'bg-slate-50 border-slate-200/70 text-slate-700'
-                            }`}
-                          >
-                            <div className="font-sans text-[11px] text-slate-500">
-                              Walmart
-                            </div>
-                            <div className="mt-0.5">${wmP.toFixed(2)}</div>
-                          </div>
+                          ))}
                         </div>
                       </div>
 

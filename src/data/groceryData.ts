@@ -1,4 +1,5 @@
-export type StoreId = 'food_city' | 'food_lion' | 'walmart';
+export type BuiltInStoreId = 'food_city' | 'food_lion' | 'walmart';
+export type StoreId = BuiltInStoreId | string;
 
 export interface StoreBranch {
   storeId: StoreId;
@@ -7,7 +8,7 @@ export interface StoreBranch {
   loyaltyProgram: string;
   address: string;
   distanceMiles: number;
-  taxRate: number; // e.g., 0.053 for 5.3% grocery tax
+  taxRate: number; // e.g., 0.01 for 1.0% grocery tax
   priceMultiplier: number; // regional adjustment factor
 }
 
@@ -17,7 +18,16 @@ export interface ZipRegion {
   state: string;
   regionLabel: string;
   gasPricePerGallon: number;
-  branches: Record<StoreId, StoreBranch>;
+  branches: Record<string, StoreBranch>;
+}
+
+export interface StorePricingEntry {
+  basePrice: number;
+  loyaltyPrice: number;
+  storeBrandName: string;
+  storeBrandPrice: number;
+  promoLabel?: string;
+  inStock: boolean;
 }
 
 export interface GroceryCatalogItem {
@@ -35,37 +45,36 @@ export interface GroceryCatalogItem {
   unit: string;
   essentialDefault?: boolean;
   defaultQty?: number;
-  prices: Record<
-    StoreId,
-    {
-      basePrice: number;
-      loyaltyPrice: number;
-      storeBrandName: string;
-      storeBrandPrice: number;
-      promoLabel?: string;
-      inStock: boolean;
-    }
-  >;
+  prices: Record<string, StorePricingEntry>;
 }
 
-export const STORE_METADATA: Record<
-  StoreId,
-  {
-    id: StoreId;
-    name: string;
-    shortName: string;
-    loyaltyName: string;
-    accentColor: string;
-    bgLight: string;
-    borderLight: string;
-    textDark: string;
-  }
-> = {
+export interface StoreMetadata {
+  id: StoreId;
+  name: string;
+  shortName: string;
+  loyaltyName: string;
+  storeBrandPrefix?: string;
+  priceFactor?: number; // relative to Walmart baseline (e.g. 0.94 for ALDI, 1.02 for Kroger)
+  defaultAddress?: string;
+  defaultDistanceMiles?: number;
+  tagline?: string;
+  isCustom?: boolean;
+  accentColor: string;
+  bgLight: string;
+  borderLight: string;
+  textDark: string;
+}
+
+export const DEFAULT_STORE_IDS: StoreId[] = ['food_city', 'food_lion', 'walmart'];
+
+export const STORE_METADATA: Record<string, StoreMetadata> = {
   food_city: {
     id: 'food_city',
     name: 'Food City',
     shortName: 'Food City',
     loyaltyName: 'ValuCard',
+    storeBrandPrefix: 'Food City',
+    priceFactor: 1.05,
     accentColor: '#DC2626',
     bgLight: 'bg-red-50/70',
     borderLight: 'border-red-200',
@@ -76,6 +85,8 @@ export const STORE_METADATA: Record<
     name: 'Food Lion',
     shortName: 'Food Lion',
     loyaltyName: 'MVP Card',
+    storeBrandPrefix: 'Food Lion',
+    priceFactor: 1.02,
     accentColor: '#1D4ED8',
     bgLight: 'bg-blue-50/70',
     borderLight: 'border-blue-200',
@@ -86,12 +97,122 @@ export const STORE_METADATA: Record<
     name: 'Walmart Supercenter',
     shortName: 'Walmart',
     loyaltyName: 'Everyday Low Price',
+    storeBrandPrefix: 'Great Value',
+    priceFactor: 1.0,
     accentColor: '#0284C7',
     bgLight: 'bg-sky-50/70',
     borderLight: 'border-sky-200',
     textDark: 'text-sky-900',
   },
 };
+
+export const PRESET_ADDITIONAL_STORES: StoreMetadata[] = [
+  {
+    id: 'aldi',
+    name: 'ALDI',
+    shortName: 'ALDI',
+    loyaltyName: 'ALDI Savers',
+    storeBrandPrefix: 'Millville / Friendly Farms',
+    priceFactor: 0.91,
+    defaultDistanceMiles: 3.1,
+    tagline: 'Ultra-low private-label staples & weekly ALDI Finds',
+    isCustom: true,
+    accentColor: '#0D9488',
+    bgLight: 'bg-teal-50/70',
+    borderLight: 'border-teal-200',
+    textDark: 'text-teal-900',
+  },
+  {
+    id: 'kroger',
+    name: 'Kroger Marketplace',
+    shortName: 'Kroger',
+    loyaltyName: 'Kroger Plus Card',
+    storeBrandPrefix: 'Kroger / Private Selection',
+    priceFactor: 1.01,
+    defaultDistanceMiles: 2.8,
+    tagline: 'Digital coupons, fuel points & Mega Event promos',
+    isCustom: true,
+    accentColor: '#2563EB',
+    bgLight: 'bg-blue-50/70',
+    borderLight: 'border-blue-200',
+    textDark: 'text-blue-900',
+  },
+  {
+    id: 'ingles',
+    name: 'Ingles Markets',
+    shortName: 'Ingles',
+    loyaltyName: 'Ingles Advantage',
+    storeBrandPrefix: 'Laura Lynn',
+    priceFactor: 1.04,
+    defaultDistanceMiles: 2.4,
+    tagline: 'In-store bakery, deli & Advantage Card fuel savings',
+    isCustom: true,
+    accentColor: '#B91C1C',
+    bgLight: 'bg-rose-50/70',
+    borderLight: 'border-rose-200',
+    textDark: 'text-rose-900',
+  },
+  {
+    id: 'publix',
+    name: 'Publix Super Markets',
+    shortName: 'Publix',
+    loyaltyName: 'Club Publix BOGO',
+    storeBrandPrefix: 'Publix Brand',
+    priceFactor: 1.09,
+    defaultDistanceMiles: 3.4,
+    tagline: 'Weekly BOGO deals, fresh bakery & premier produce',
+    isCustom: true,
+    accentColor: '#15803D',
+    bgLight: 'bg-emerald-50/70',
+    borderLight: 'border-emerald-200',
+    textDark: 'text-emerald-900',
+  },
+  {
+    id: 'dollar_general',
+    name: 'Dollar General Market',
+    shortName: 'DG Market',
+    loyaltyName: 'myDG Digital Coupons',
+    storeBrandPrefix: 'Clover Valley',
+    priceFactor: 0.98,
+    defaultDistanceMiles: 1.1,
+    tagline: 'Neighborhood quick-stop pantry & Saturday $5 off $25',
+    isCustom: true,
+    accentColor: '#CA8A04',
+    bgLight: 'bg-amber-50/70',
+    borderLight: 'border-amber-200',
+    textDark: 'text-amber-900',
+  },
+  {
+    id: 'target',
+    name: 'Target Grocery',
+    shortName: 'Target',
+    loyaltyName: 'Target Circle',
+    storeBrandPrefix: 'Good & Gather',
+    priceFactor: 1.03,
+    defaultDistanceMiles: 3.6,
+    tagline: 'Target Circle 5% RedCard savings & Good & Gather staples',
+    isCustom: true,
+    accentColor: '#E11D48',
+    bgLight: 'bg-red-50/70',
+    borderLight: 'border-red-200',
+    textDark: 'text-red-900',
+  },
+  {
+    id: 'sams_club',
+    name: "Sam's Club",
+    shortName: "Sam's Club",
+    loyaltyName: 'Club Membership',
+    storeBrandPrefix: "Member's Mark",
+    priceFactor: 0.93,
+    defaultDistanceMiles: 4.5,
+    tagline: "Warehouse club value & Member's Mark bulk pricing",
+    isCustom: true,
+    accentColor: '#0369A1',
+    bgLight: 'bg-sky-50/70',
+    borderLight: 'border-sky-200',
+    textDark: 'text-sky-900',
+  },
+];
 
 export const PRESET_ZIP_REGIONS: Record<string, ZipRegion> = {
   '37919': {
@@ -456,7 +577,7 @@ export interface CoordinateStoreEntry {
   lon: number;
 }
 
-export const CLIENT_VERIFIED_STORES_DB: Record<StoreId, CoordinateStoreEntry[]> = {
+export const CLIENT_VERIFIED_STORES_DB: Record<BuiltInStoreId, CoordinateStoreEntry[]> = {
   food_city: [
     // Virginia (1.0% Food Tax)
     { storeName: 'Food City #823 — Cook St', address: '151 Cook St, Abingdon, VA 24210', lat: 36.7069, lon: -81.9585 },
@@ -704,7 +825,7 @@ export function buildRegionFromCoordinates(
   lat: number,
   lon: number
 ): ZipRegion {
-  const findClosest = (chain: StoreId) => {
+  const findClosest = (chain: BuiltInStoreId) => {
     const list = CLIENT_VERIFIED_STORES_DB[chain];
     let best = list[0];
     let bestDist = Infinity;

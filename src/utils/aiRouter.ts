@@ -252,3 +252,383 @@ export async function extractShelfTagViaRouter(
     };
   }
 }
+
+export type GroceryCategoryType =
+  | 'Produce'
+  | 'Dairy & Eggs'
+  | 'Meat & Seafood'
+  | 'Pantry'
+  | 'Bakery'
+  | 'Frozen'
+  | 'Beverages'
+  | 'Household';
+
+export interface ExtractedRecipeIngredient {
+  name: string;
+  quantity: number;
+  unit: string;
+  category: GroceryCategoryType;
+  notes?: string;
+}
+
+export interface ExtractedRecipe {
+  title: string;
+  servings: number;
+  prepTime: string;
+  notes: string;
+  ingredients: ExtractedRecipeIngredient[];
+}
+
+export interface ExtractedReceiptItem {
+  name: string;
+  pricePaid: number;
+  quantity: number;
+  unit: string;
+  category: GroceryCategoryType;
+}
+
+export interface ExtractedReceipt {
+  storeName: string | null;
+  receiptDate: string | null;
+  subtotal: number | null;
+  tax: number | null;
+  total: number | null;
+  items: ExtractedReceiptItem[];
+}
+
+const VALID_CATEGORIES: GroceryCategoryType[] = [
+  'Produce',
+  'Dairy & Eggs',
+  'Meat & Seafood',
+  'Pantry',
+  'Bakery',
+  'Frozen',
+  'Beverages',
+  'Household',
+];
+
+function inferCategoryFromName(rawName: string): GroceryCategoryType {
+  const lower = rawName.toLowerCase();
+  if (/(milk|egg|cheese|cheddar|butter|yogurt|cream|sour cream)/i.test(lower)) {
+    return 'Dairy & Eggs';
+  }
+  if (/(chicken|beef|pork|steak|bacon|sausage|turkey|salmon|shrimp|fish|meat)/i.test(lower)) {
+    return 'Meat & Seafood';
+  }
+  if (/(apple|banana|strawberr|avocado|onion|garlic|potato|tomato|lettuce|spinach|pepper|carrot|lemon|lime|herb|parsley|cilantro|celery)/i.test(lower)) {
+    return 'Produce';
+  }
+  if (/(bread|bun|roll|tortilla|bagel|muffin|bakery)/i.test(lower)) {
+    return 'Bakery';
+  }
+  if (/(frozen|ice cream|pizza|peas|waffle)/i.test(lower)) {
+    return 'Frozen';
+  }
+  if (/(water|soda|coffee|tea|juice|drink|cola)/i.test(lower)) {
+    return 'Beverages';
+  }
+  if (/(towel|tissue|soap|detergent|trash|foil|wrap)/i.test(lower)) {
+    return 'Household';
+  }
+  return 'Pantry';
+}
+
+function parseFallbackRecipeText(rawText: string): ExtractedRecipe {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  let title = 'Custom Scanned Recipe';
+  const ingredients: ExtractedRecipeIngredient[] = [];
+
+  lines.forEach((line, idx) => {
+    if (idx === 0 && !/^\d/.test(line) && line.length < 65 && lines.length > 1) {
+      title = line.replace(/^#+\s*/, '');
+      return;
+    }
+    const cleaned = line.replace(/^[-*•]\s*/, '').trim();
+    if (!cleaned) return;
+    const match = cleaned.match(
+      /^(\d+(?:\.\d+)?)\s*(lbs?|oz|cups?|tbsp|tsp|cloves?|cans?|pk|packs?|ct|gal|gallons?)?\s+(?:of\s+)?(.+)$/i
+    );
+    if (match) {
+      const qtyNum = Math.max(1, Math.round(parseFloat(match[1]) || 1));
+      const unitStr = match[2] ? `${match[1]} ${match[2]}` : '1 Unit';
+      const nameStr = match[3].trim();
+      ingredients.push({
+        name: nameStr,
+        quantity: qtyNum > 6 ? 1 : qtyNum,
+        unit: unitStr,
+        category: inferCategoryFromName(nameStr),
+        notes: cleaned,
+      });
+    } else {
+      ingredients.push({
+        name: cleaned,
+        quantity: 1,
+        unit: '1 Unit',
+        category: inferCategoryFromName(cleaned),
+      });
+    }
+  });
+
+  return {
+    title,
+    servings: 4,
+    prepTime: '25 mins',
+    notes: 'Parsed from recipe text',
+    ingredients,
+  };
+}
+
+export async function extractRecipeViaRouter(
+  payload: { imageBase64?: string; rawRecipeText?: string },
+  apiEndpoint: string
+): Promise<{ ok: boolean; data?: ExtractedRecipe; error?: string }> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => {
+    controller.abort();
+  }, 12000);
+
+  try {
+    const response = await fetch(apiEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+
+    if (!response.ok) {
+      if (payload.rawRecipeText && payload.rawRecipeText.trim()) {
+        const fb = parseFallbackRecipeText(payload.rawRecipeText);
+        if (fb.ingredients.length > 0) {
+          return { ok: true, data: fb };
+        }
+      }
+      return {
+        ok: false,
+        error: 'Could not read recipe clearly—try pasting the ingredients or adding manually.',
+      };
+    }
+
+    const raw = await response.json();
+    const rawIngredients = Array.isArray(raw?.ingredients) ? raw.ingredients : [];
+    const sanitizedIngredients: ExtractedRecipeIngredient[] = rawIngredients
+      .filter((ing: any) => ing && typeof ing.name === 'string' && ing.name.trim())
+      .map((ing: any) => {
+        const cat = VALID_CATEGORIES.includes(ing.category)
+          ? (ing.category as GroceryCategoryType)
+          : inferCategoryFromName(ing.name);
+        return {
+          name: ing.name.trim(),
+          quantity: Math.max(1, Math.round(Number(ing.quantity) || 1)),
+          unit: typeof ing.unit === 'string' && ing.unit.trim() ? ing.unit.trim() : '1 Unit',
+          category: cat,
+          notes: typeof ing.notes === 'string' ? ing.notes.trim() : undefined,
+        };
+      });
+
+    if (sanitizedIngredients.length === 0) {
+      if (payload.rawRecipeText && payload.rawRecipeText.trim()) {
+        const fb = parseFallbackRecipeText(payload.rawRecipeText);
+        if (fb.ingredients.length > 0) {
+          return { ok: true, data: fb };
+        }
+      }
+      return {
+        ok: false,
+        error: 'No ingredients detected—try taking a closer photo or pasting the recipe text.',
+      };
+    }
+
+    return {
+      ok: true,
+      data: {
+        title:
+          typeof raw?.title === 'string' && raw.title.trim()
+            ? raw.title.trim()
+            : 'Scanned Recipe',
+        servings: Math.max(1, Math.round(Number(raw?.servings) || 4)),
+        prepTime:
+          typeof raw?.prepTime === 'string' && raw.prepTime.trim()
+            ? raw.prepTime.trim()
+            : '25 mins',
+        notes: typeof raw?.notes === 'string' ? raw.notes.trim() : '',
+        ingredients: sanitizedIngredients,
+      },
+    };
+  } catch {
+    clearTimeout(timeoutId);
+    if (payload.rawRecipeText && payload.rawRecipeText.trim()) {
+      const fb = parseFallbackRecipeText(payload.rawRecipeText);
+      if (fb.ingredients.length > 0) {
+        return { ok: true, data: fb };
+      }
+    }
+    return {
+      ok: false,
+      error: 'Recipe scan timed out—paste recipe lines below or add ingredients manually.',
+    };
+  }
+}
+
+function parseFallbackReceiptText(rawText: string): ExtractedReceipt {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const items: ExtractedReceiptItem[] = [];
+  lines.forEach((line) => {
+    // Match lines like "Whole Milk 1 Gal $3.12" or "2x Large Eggs 2.89" or "Bananas - 1.48"
+    const priceMatch = line.match(/^(?:(\d+)\s*[xX@]\s*)?(.+?)\s+\$?(\d+\.\d{2})\b/);
+    if (priceMatch) {
+      const qty = Math.max(1, parseInt(priceMatch[1] || '1', 10) || 1);
+      const cleanName = priceMatch[2].replace(/[-–—:]+$/, '').trim();
+      const pricePaid = parseFloat(priceMatch[3]);
+      if (
+        cleanName &&
+        !/^(subtotal|sub total|tax|total|balance|cash|visa|mastercard|debit|change)/i.test(cleanName) &&
+        pricePaid > 0
+      ) {
+        items.push({
+          name: cleanName,
+          pricePaid: Number(pricePaid.toFixed(2)),
+          quantity: qty,
+          unit: '1 Unit',
+          category: inferCategoryFromName(cleanName),
+        });
+      }
+    }
+  });
+
+  const subtotal = Number(
+    items.reduce((acc, item) => acc + item.pricePaid * item.quantity, 0).toFixed(2)
+  );
+
+  return {
+    storeName: null,
+    receiptDate: new Date().toISOString().slice(0, 10),
+    subtotal,
+    tax: Number((subtotal * 0.01).toFixed(2)),
+    total: Number((subtotal * 1.01).toFixed(2)),
+    items,
+  };
+}
+
+export async function extractReceiptViaRouter(
+  payload: { imageBase64?: string; rawReceiptText?: string },
+  apiEndpoint: string
+): Promise<{ ok: boolean; data?: ExtractedReceipt; error?: string }> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => {
+    controller.abort();
+  }, 12000);
+
+  try {
+    const response = await fetch(apiEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+
+    if (!response.ok) {
+      if (payload.rawReceiptText && payload.rawReceiptText.trim()) {
+        const fb = parseFallbackReceiptText(payload.rawReceiptText);
+        if (fb.items.length > 0) {
+          return { ok: true, data: fb };
+        }
+      }
+      return {
+        ok: false,
+        error: 'Receipt unclear—paste receipt lines or log item price below.',
+      };
+    }
+
+    const raw = await response.json();
+    const rawItems = Array.isArray(raw?.items) ? raw.items : [];
+    const sanitizedItems: ExtractedReceiptItem[] = rawItems
+      .filter(
+        (it: any) =>
+          it &&
+          typeof it.name === 'string' &&
+          it.name.trim() &&
+          Number(it.pricePaid) > 0
+      )
+      .map((it: any) => {
+        const cat = VALID_CATEGORIES.includes(it.category)
+          ? (it.category as GroceryCategoryType)
+          : inferCategoryFromName(it.name);
+        return {
+          name: it.name.trim(),
+          pricePaid: Number(Number(it.pricePaid).toFixed(2)),
+          quantity: Math.max(1, Math.round(Number(it.quantity) || 1)),
+          unit: typeof it.unit === 'string' && it.unit.trim() ? it.unit.trim() : '1 Unit',
+          category: cat,
+        };
+      });
+
+    if (sanitizedItems.length === 0) {
+      if (payload.rawReceiptText && payload.rawReceiptText.trim()) {
+        const fb = parseFallbackReceiptText(payload.rawReceiptText);
+        if (fb.items.length > 0) {
+          return { ok: true, data: fb };
+        }
+      }
+      return {
+        ok: false,
+        error: 'No priced items found on receipt—try a closer photo or enter items manually.',
+      };
+    }
+
+    const computedSub = Number(
+      sanitizedItems
+        .reduce((sum, item) => sum + item.pricePaid * item.quantity, 0)
+        .toFixed(2)
+    );
+
+    return {
+      ok: true,
+      data: {
+        storeName:
+          typeof raw?.storeName === 'string' && raw.storeName.trim()
+            ? raw.storeName.trim()
+            : null,
+        receiptDate:
+          typeof raw?.receiptDate === 'string' && raw.receiptDate.trim()
+            ? raw.receiptDate.trim()
+            : new Date().toISOString().slice(0, 10),
+        subtotal:
+          typeof raw?.subtotal === 'number' && raw.subtotal > 0
+            ? Number(raw.subtotal.toFixed(2))
+            : computedSub,
+        tax:
+          typeof raw?.tax === 'number' && raw.tax >= 0
+            ? Number(raw.tax.toFixed(2))
+            : null,
+        total:
+          typeof raw?.total === 'number' && raw.total > 0
+            ? Number(raw.total.toFixed(2))
+            : computedSub,
+        items: sanitizedItems,
+      },
+    };
+  } catch {
+    clearTimeout(timeoutId);
+    if (payload.rawReceiptText && payload.rawReceiptText.trim()) {
+      const fb = parseFallbackReceiptText(payload.rawReceiptText);
+      if (fb.items.length > 0) {
+        return { ok: true, data: fb };
+      }
+    }
+    return {
+      ok: false,
+      error: 'Receipt scan timed out—paste receipt lines or log prices manually.',
+    };
+  }
+}
+

@@ -460,6 +460,198 @@ Rules:
   }
 });
 
+// 2e. Recipe Scanner Endpoint (extracts recipe title, servings, prepTime, and structured grocery ingredients from image or text)
+app.post('/api/scan-recipe', async (req, res) => {
+  try {
+    const { imageBase64, rawRecipeText } = req.body;
+    if (!imageBase64 && (!rawRecipeText || !String(rawRecipeText).trim())) {
+      return res.status(400).json({ error: 'Recipe image or text is required.' });
+    }
+
+    const systemInstruction = `You are a culinary recipe OCR and ingredient parser for a grocery comparison app.
+Extract the recipe title, servings, prep time, brief notes, and a clean list of grocery shopping ingredients into JSON.
+Rules:
+1. Convert culinary measurements into practical grocery shopping items and package units where helpful, while preserving the recipe measurement in "unit" (e.g., name: "Boneless Skinless Chicken Breast", quantity: 2, unit: "1 lb", category: "Meat & Seafood", notes: "2 lbs cubed for skillet").
+2. Ensure "quantity" is a positive integer (1 or more) representing how many units/packages to add to the grocery cart.
+3. Map "category" strictly to one of: "Produce", "Dairy & Eggs", "Meat & Seafood", "Pantry", "Bakery", "Frozen", "Beverages", "Household".`;
+
+    const parts: any[] = [];
+    if (imageBase64 && typeof imageBase64 === 'string') {
+      const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+      parts.push({
+        inlineData: {
+          mimeType: 'image/jpeg',
+          data: cleanBase64,
+        },
+      });
+    }
+    if (rawRecipeText && String(rawRecipeText).trim()) {
+      parts.push({
+        text: `Recipe Text:\n${String(rawRecipeText).trim()}`,
+      });
+    }
+    parts.push({
+      text: 'Extract the recipe title, servings, prepTime, notes, and structured grocery ingredients into JSON.',
+    });
+
+    const ai = getAiClient();
+    const response = await generateWithFallback(ai, 'gemini-3.8-flash', {
+      contents: [{ role: 'user', parts }],
+      config: {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            servings: { type: Type.INTEGER },
+            prepTime: { type: Type.STRING },
+            notes: { type: Type.STRING },
+            ingredients: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  name: { type: Type.STRING },
+                  quantity: { type: Type.INTEGER },
+                  unit: { type: Type.STRING },
+                  category: {
+                    type: Type.STRING,
+                    enum: [
+                      'Produce',
+                      'Dairy & Eggs',
+                      'Meat & Seafood',
+                      'Pantry',
+                      'Bakery',
+                      'Frozen',
+                      'Beverages',
+                      'Household',
+                    ],
+                  },
+                  notes: { type: Type.STRING },
+                },
+                required: ['name', 'quantity', 'unit', 'category'],
+              },
+            },
+          },
+          required: ['title', 'servings', 'prepTime', 'ingredients'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text?.trim() || '{}');
+    res.json({
+      title: parsed.title || 'Scanned Recipe',
+      servings: Number(parsed.servings) || 4,
+      prepTime: parsed.prepTime || '25 mins',
+      notes: parsed.notes || '',
+      ingredients: Array.isArray(parsed.ingredients) ? parsed.ingredients : [],
+    });
+  } catch (error: any) {
+    console.error('Recipe Scan Error:', error);
+    res.status(500).json({
+      error: 'Could not read recipe clearly—try pasting the ingredients or adding manually.',
+    });
+  }
+});
+
+// 2f. Receipt Scanner Endpoint (extracts store name, date, totals, and line-item prices paid from receipt photo or text)
+app.post('/api/scan-receipt', async (req, res) => {
+  try {
+    const { imageBase64, rawReceiptText } = req.body;
+    if (!imageBase64 && (!rawReceiptText || !String(rawReceiptText).trim())) {
+      return res.status(400).json({ error: 'Receipt image or text is required.' });
+    }
+
+    const systemInstruction = `You are an optical grocery receipt parser and price tracker.
+Extract the store name, receipt date (YYYY-MM-DD if visible), subtotal, tax, total, and every purchased grocery line item with its unit price paid.
+Rules:
+1. Decode abbreviated receipt item names into clean, human-readable grocery names (e.g. "GV WHL MLK 1GAL" -> "Whole Milk", unit: "1 Gallon", category: "Dairy & Eggs").
+2. Set "pricePaid" to the unit price paid for a single item (if 2 items cost $6.00 total, set quantity: 2 and pricePaid: 3.00).
+3. Map "category" strictly to one of: "Produce", "Dairy & Eggs", "Meat & Seafood", "Pantry", "Bakery", "Frozen", "Beverages", "Household".`;
+
+    const parts: any[] = [];
+    if (imageBase64 && typeof imageBase64 === 'string') {
+      const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+      parts.push({
+        inlineData: {
+          mimeType: 'image/jpeg',
+          data: cleanBase64,
+        },
+      });
+    }
+    if (rawReceiptText && String(rawReceiptText).trim()) {
+      parts.push({
+        text: `Receipt Text:\n${String(rawReceiptText).trim()}`,
+      });
+    }
+    parts.push({
+      text: 'Extract the grocery receipt storeName, receiptDate, subtotal, tax, total, and line items with pricePaid into JSON.',
+    });
+
+    const ai = getAiClient();
+    const response = await generateWithFallback(ai, 'gemini-3.8-flash', {
+      contents: [{ role: 'user', parts }],
+      config: {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            storeName: { type: Type.STRING, nullable: true },
+            receiptDate: { type: Type.STRING, nullable: true },
+            subtotal: { type: Type.NUMBER, nullable: true },
+            tax: { type: Type.NUMBER, nullable: true },
+            total: { type: Type.NUMBER, nullable: true },
+            items: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  name: { type: Type.STRING },
+                  pricePaid: { type: Type.NUMBER },
+                  quantity: { type: Type.INTEGER },
+                  unit: { type: Type.STRING },
+                  category: {
+                    type: Type.STRING,
+                    enum: [
+                      'Produce',
+                      'Dairy & Eggs',
+                      'Meat & Seafood',
+                      'Pantry',
+                      'Bakery',
+                      'Frozen',
+                      'Beverages',
+                      'Household',
+                    ],
+                  },
+                },
+                required: ['name', 'pricePaid', 'quantity', 'unit', 'category'],
+              },
+            },
+          },
+          required: ['storeName', 'items'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text?.trim() || '{}');
+    res.json({
+      storeName: parsed.storeName ?? null,
+      receiptDate: parsed.receiptDate ?? null,
+      subtotal: typeof parsed.subtotal === 'number' ? parsed.subtotal : null,
+      tax: typeof parsed.tax === 'number' ? parsed.tax : null,
+      total: typeof parsed.total === 'number' ? parsed.total : null,
+      items: Array.isArray(parsed.items) ? parsed.items : [],
+    });
+  } catch (error: any) {
+    console.error('Receipt Scan Error:', error);
+    res.status(500).json({
+      error: 'Receipt unclear—try pasting receipt lines or entering item prices manually.',
+    });
+  }
+});
+
 // 3. High-Quality Image Generation Endpoint using gemini-3-pro-image-preview with 1K, 2K, 4K size support
 app.post('/api/generate-image', async (req, res) => {
   try {
