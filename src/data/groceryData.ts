@@ -941,6 +941,156 @@ export function resolveZipRegion(rawZip: string): ZipRegion {
   return buildRegionFromCoordinates(cleanZip, `Area ZIP ${cleanZip}`, 'VA', 36.7098, -81.9773);
 }
 
+export interface HomeZipCoordinatePoint {
+  zip: string;
+  city: string;
+  state: string;
+  lat: number;
+  lon: number;
+}
+
+export interface PlottedStoreCoordinate {
+  storeId: StoreId;
+  lat: number;
+  lon: number;
+  dxMiles: number; // East (+) / West (-) relative to home ZIP
+  dyMiles: number; // North (+) / South (-) relative to home ZIP
+  distanceMiles: number;
+  bearingDeg: number;
+}
+
+export function resolveHomeZipCoordinates(
+  rawZip: string,
+  fallbackCity = 'Knoxville',
+  fallbackState = 'TN'
+): HomeZipCoordinatePoint {
+  const cleanZip = (rawZip || '').replace(/\D/g, '').slice(0, 5) || '37919';
+  if (OFFLINE_ZIP_COORDINATES[cleanZip]) {
+    const z = OFFLINE_ZIP_COORDINATES[cleanZip];
+    return { zip: cleanZip, city: z.city, state: z.state, lat: z.lat, lon: z.lon };
+  }
+
+  const prefix3 = cleanZip.slice(0, 3);
+  const prefixFallbacks: Record<string, { lat: number; lon: number }> = {
+    '242': { lat: 36.7098, lon: -81.9773 },
+    '243': { lat: 36.88, lon: -81.25 },
+    '246': { lat: 37.12, lon: -81.75 },
+    '240': { lat: 37.2296, lon: -80.4139 },
+    '241': { lat: 37.1318, lon: -80.5764 },
+    '376': { lat: 36.3134, lon: -82.3535 },
+    '377': { lat: 36.1628, lon: -82.831 },
+    '378': { lat: 35.8681, lon: -83.5618 },
+    '379': { lat: 35.9244, lon: -84.0015 },
+    '373': { lat: 35.2022, lon: -84.8648 },
+    '374': { lat: 35.0112, lon: -85.1518 },
+    '307': { lat: 34.7698, lon: -84.9702 },
+    '288': { lat: 35.5951, lon: -82.5515 },
+  };
+
+  if (prefixFallbacks[prefix3]) {
+    return {
+      zip: cleanZip,
+      city: fallbackCity,
+      state: fallbackState,
+      lat: prefixFallbacks[prefix3].lat,
+      lon: prefixFallbacks[prefix3].lon,
+    };
+  }
+
+  // Deterministic US coordinate hash for any other 5-digit ZIP
+  const numericZip = parseInt(cleanZip, 10) || 37919;
+  const lat = Number((35.5 + ((numericZip % 900) / 900) * 2.5).toFixed(4));
+  const lon = Number((-84.5 + (((numericZip * 7) % 900) / 900) * 3.5).toFixed(4));
+  return { zip: cleanZip, city: fallbackCity, state: fallbackState, lat, lon };
+}
+
+export function resolveStoreCoordinatesRelativeToHome(
+  home: HomeZipCoordinatePoint,
+  storeId: StoreId,
+  storeName: string,
+  distanceMiles: number,
+  indexInList: number
+): PlottedStoreCoordinate {
+  const safeDist = Math.max(0.4, distanceMiles || 1.8);
+
+  // Check if this is a built-in store with verified coordinates in CLIENT_VERIFIED_STORES_DB
+  if (
+    storeId === 'food_city' ||
+    storeId === 'food_lion' ||
+    storeId === 'walmart'
+  ) {
+    const dbList = CLIENT_VERIFIED_STORES_DB[storeId];
+    // Match by storeName first or closest to home
+    let matched = dbList.find(
+      (entry) =>
+        entry.storeName.toLowerCase() === storeName.toLowerCase() ||
+        storeName.toLowerCase().includes(entry.storeName.toLowerCase().split('—')[0].trim())
+    );
+    if (!matched) {
+      let minD = Infinity;
+      for (const candidate of dbList) {
+        const d = calcDrivingMiles(home.lat, home.lon, candidate.lat, candidate.lon);
+        if (d < minD) {
+          minD = d;
+          matched = candidate;
+        }
+      }
+    }
+
+    if (matched) {
+      const cosLat = Math.cos((home.lat * Math.PI) / 180);
+      const rawDy = (matched.lat - home.lat) * 69.0;
+      const rawDx = (matched.lon - home.lon) * 69.0 * cosLat;
+      const rawVectLen = Math.hypot(rawDx, rawDy);
+
+      if (rawVectLen > 0.05) {
+        // Scale vector direction to match the branch's driving distanceMiles while preserving real geographic bearing
+        const scale = safeDist / rawVectLen;
+        const dxMiles = Number((rawDx * scale).toFixed(2));
+        const dyMiles = Number((rawDy * scale).toFixed(2));
+        const lat = Number((home.lat + dyMiles / 69.0).toFixed(4));
+        const lon = Number((home.lon + dxMiles / (69.0 * cosLat)).toFixed(4));
+        const bearingRad = Math.atan2(dxMiles, dyMiles);
+        const bearingDeg = Math.round(((bearingRad * 180) / Math.PI + 360) % 360);
+        return {
+          storeId,
+          lat,
+          lon,
+          dxMiles,
+          dyMiles,
+          distanceMiles: safeDist,
+          bearingDeg,
+        };
+      }
+    }
+  }
+
+  // Deterministic compass bearing for custom/additional stores so they spread cleanly around the user's home ZIP
+  let hash = 0;
+  const seed = `${storeId}:${storeName}:${indexInList}`;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) % 360;
+  }
+  // Spread bearings across distinct quadrants so pins never stack on top of each other
+  const goldenAngle = (indexInList * 137.5 + (hash % 45)) % 360;
+  const rad = (goldenAngle * Math.PI) / 180;
+  const dxMiles = Number((Math.sin(rad) * safeDist).toFixed(2));
+  const dyMiles = Number((Math.cos(rad) * safeDist).toFixed(2));
+  const cosLat = Math.cos((home.lat * Math.PI) / 180);
+  const lat = Number((home.lat + dyMiles / 69.0).toFixed(4));
+  const lon = Number((home.lon + dxMiles / (69.0 * cosLat)).toFixed(4));
+
+  return {
+    storeId,
+    lat,
+    lon,
+    dxMiles,
+    dyMiles,
+    distanceMiles: safeDist,
+    bearingDeg: Math.round(goldenAngle),
+  };
+}
+
 export const GROCERY_CATALOG: GroceryCatalogItem[] = [
   {
     id: 'milk-whole-gal',

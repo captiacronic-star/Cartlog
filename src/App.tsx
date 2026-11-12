@@ -65,6 +65,12 @@ import {
 import ChatbotDrawer from './components/ChatbotDrawer';
 import ImageStudioModal from './components/ImageStudioModal';
 import RecipeAndReceiptStudio from './components/RecipeAndReceiptStudio';
+import CatalogPriceSparkline from './components/CatalogPriceSparkline';
+import WeeklySpecialsAlertCenter from './components/WeeklySpecialsAlertCenter';
+import BudgetGuardrailBanner from './components/BudgetGuardrailBanner';
+import ShoppingListManager from './components/ShoppingListManager';
+import GuideAndChangelogView from './components/GuideAndChangelogView';
+import StoreDistanceMapVisualizer from './components/StoreDistanceMapVisualizer';
 
 // Helper to resolve backend API URL both on Web and inside standalone Capacitor Android APK
 const CLOUD_BACKEND_BASE = 'https://ais-pre-qowygau5tet223fm2t22im-244351681856.us-west2.run.app';
@@ -90,13 +96,27 @@ export interface CartEntry {
 }
 
 type OptimizationMode = 'best_overall' | 'go_individually';
-type ActiveSection = 'comparator' | 'recipes_receipts' | 'catalog' | 'advisor' | 'visualizer';
+type ActiveSection =
+  | 'comparator'
+  | 'shopping_lists'
+  | 'recipes_receipts'
+  | 'catalog'
+  | 'advisor'
+  | 'visualizer'
+  | 'guide_changelog';
+type ListSortOption =
+  | 'default'
+  | 'cheapest_per_item'
+  | 'total_cost_impact'
+  | 'biggest_savings'
+  | 'normalized_unit_rate';
 
 const STORAGE_KEY_CART = 'cartscout_user_grocery_list_v2';
 const STORAGE_KEY_CART_LEGACY = 'cartscout_user_grocery_list_v1';
 const STORAGE_KEY_ZIP = 'cartscout_user_zip_v1';
 const STORAGE_KEY_CUSTOM_STORES = 'cartscout_custom_stores_v1';
 const STORAGE_KEY_SELECTED_STORES = 'cartscout_selected_stores_v1';
+const STORAGE_KEY_MAX_BUDGET = 'cartscout_max_budget_v1';
 
 // Helper to match a typed grocery line (e.g. "2x Milk" or "3 Bananas") to the local catalog if available
 function parseSingleRawLine(rawLine: string): { qty: number; cleanName: string } {
@@ -140,6 +160,32 @@ export default function App() {
   const [useLoyaltyCards, setUseLoyaltyCards] = useState<boolean>(true);
   const [useStoreBrands, setUseStoreBrands] = useState<boolean>(false);
   const [includeGasEstimate, setIncludeGasEstimate] = useState<boolean>(false);
+
+  // Maximum Trip Budget Guardrail (persisted in localStorage, defaults to $35.00)
+  const [maxBudget, setMaxBudget] = useState<number | null>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_MAX_BUDGET);
+      if (saved === 'null') return null;
+      if (saved) {
+        const num = parseFloat(saved);
+        if (!Number.isNaN(num) && num > 0) return num;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 35;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY_MAX_BUDGET,
+        maxBudget === null ? 'null' : String(maxBudget)
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [maxBudget]);
 
   // Store Manager State: Custom / Extra Stores & Active Store Selection
   const [customStores, setCustomStores] = useState<StoreMetadata[]>(() => {
@@ -342,12 +388,27 @@ export default function App() {
     setActiveSection('recipes_receipts');
   };
 
-  // Catalog State
+  // Catalog State & Selected Items Price History Sparkline State
   const [catalogItems, setCatalogItems] = useState<GroceryCatalogItem[]>(GROCERY_CATALOG);
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [selectedCatalogTrendIds, setSelectedCatalogTrendIds] = useState<string[]>([
+    'milk-whole-gal',
+    'eggs-large-12ct',
+    'ground-beef-80-20',
+  ]);
+  const [sparklineStoreFilter, setSparklineStoreFilter] = useState<StoreId | 'lowest'>(
+    'lowest'
+  );
 
-  // Quick Add Item Form State
+  const toggleCatalogTrendSelection = (itemId: string) => {
+    setSelectedCatalogTrendIds((prev) =>
+      prev.includes(itemId) ? prev.filter((id) => id !== itemId) : [...prev, itemId]
+    );
+  };
+
+  // Quick Add Item Form State & Grocery List Sort State
+  const [listSortBy, setListSortBy] = useState<ListSortOption>('default');
   const [newItemName, setNewItemName] = useState<string>('');
   const [newItemQty, setNewItemQty] = useState<number>(1);
   const [newItemUnit, setNewItemUnit] = useState<string>('16 oz');
@@ -837,7 +898,11 @@ export default function App() {
           : assignedStore;
       const chosenUnitPrice = pricesByStore[finalStore];
       const lineTotal = Number((chosenUnitPrice * qty).toFixed(2));
+      const bestSingleLineTotal = Number(
+        ((pricesByStore[cheapestSingleStore.storeId] ?? chosenUnitPrice) * qty).toFixed(2)
+      );
       const savedVsHighest = Number(((maxUnitPrice - chosenUnitPrice) * qty).toFixed(2));
+      const unitSpread = Number(Math.max(0, maxUnitPrice - minUnitPrice).toFixed(2));
 
       // Deterministic unit normalization for this grocery item at its lowest/chosen price
       const parsedPkg = parseCatalogUnitString(item.unit, item.category);
@@ -866,10 +931,14 @@ export default function App() {
         checked: Boolean(checked),
         pinnedStore: pinnedStore || 'auto',
         pricesByStore,
+        minUnitPrice: Number(minUnitPrice.toFixed(2)),
+        maxUnitPrice: Number(maxUnitPrice.toFixed(2)),
+        unitSpread,
         cheapestAutoStore: assignedStore,
         chosenStore: finalStore,
         chosenUnitPrice,
         lineTotal,
+        bestSingleLineTotal,
         savedVsHighest,
         normalizedUnit,
       };
@@ -984,6 +1053,82 @@ export default function App() {
     allStoreMetadataMap,
   ]);
 
+  // Sorted Grocery List Rows (Cheapest Per Item, Total Cost Impact, Biggest Savings Spread, Normalized Unit Rate, or Default)
+  const sortedLineComparisons = useMemo(() => {
+    const rows = [...pricingAnalysis.lineComparisons];
+    if (listSortBy === 'cheapest_per_item') {
+      return rows.sort((a, b) => {
+        if (a.minUnitPrice !== b.minUnitPrice) {
+          return a.minUnitPrice - b.minUnitPrice;
+        }
+        return a.lineTotal - b.lineTotal;
+      });
+    }
+    if (listSortBy === 'total_cost_impact') {
+      return rows.sort((a, b) => {
+        const impactA =
+          strategyMode === 'best_overall' ? a.bestSingleLineTotal : a.lineTotal;
+        const impactB =
+          strategyMode === 'best_overall' ? b.bestSingleLineTotal : b.lineTotal;
+        if (impactB !== impactA) {
+          return impactB - impactA;
+        }
+        return b.savedVsHighest - a.savedVsHighest;
+      });
+    }
+    if (listSortBy === 'biggest_savings') {
+      return rows.sort((a, b) => {
+        if (b.savedVsHighest !== a.savedVsHighest) {
+          return b.savedVsHighest - a.savedVsHighest;
+        }
+        const impactA =
+          strategyMode === 'best_overall' ? a.bestSingleLineTotal : a.lineTotal;
+        const impactB =
+          strategyMode === 'best_overall' ? b.bestSingleLineTotal : b.lineTotal;
+        return impactB - impactA;
+      });
+    }
+    if (listSortBy === 'normalized_unit_rate') {
+      return rows.sort((a, b) => {
+        const rateA = a.normalizedUnit.isValid ? a.normalizedUnit.primaryRate : Infinity;
+        const rateB = b.normalizedUnit.isValid ? b.normalizedUnit.primaryRate : Infinity;
+        return rateA - rateB;
+      });
+    }
+    return rows;
+  }, [pricingAnalysis.lineComparisons, listSortBy, strategyMode]);
+
+  // Active Strategy Total & Top Cost Impact Items for Maximum Budget Guardrail
+  const activeStrategyTotal =
+    strategyMode === 'best_overall'
+      ? pricingAnalysis.cheapestSingleStore.grandTotal
+      : pricingAnalysis.splitGrandTotal;
+
+  const activeStrategyLabel =
+    strategyMode === 'best_overall'
+      ? `Best Overall: ${pricingAnalysis.cheapestSingleStore.meta.shortName}`
+      : `Split-Store Trip (${pricingAnalysis.activeStoresVisited} ${
+          pricingAnalysis.activeStoresVisited === 1 ? 'store' : 'stores'
+        })`;
+
+  const topCostImpactItems = useMemo(() => {
+    return [...pricingAnalysis.lineComparisons]
+      .map((row) => {
+        const lineTotal =
+          strategyMode === 'best_overall' ? row.bestSingleLineTotal : row.lineTotal;
+        const unitPrice = Number((lineTotal / Math.max(1, row.qty)).toFixed(2));
+        return {
+          id: row.item.id,
+          name: row.item.name,
+          qty: row.qty,
+          unitPrice,
+          lineTotal,
+        };
+      })
+      .sort((a, b) => b.lineTotal - a.lineTotal)
+      .slice(0, 3);
+  }, [pricingAnalysis.lineComparisons, strategyMode]);
+
   // Cart manipulation & editing handlers
   const updateQty = (itemId: string, delta: number) => {
     setCart((prev) =>
@@ -1026,6 +1171,67 @@ export default function App() {
   const clearEntireList = () => {
     setCart([]);
     setEditingItemId(null);
+  };
+
+  // Shopping List Manager helpers (load, merge, and estimate best total for any saved list)
+  const handleReplaceCartFromListManager = (
+    newItems: CartEntry[],
+    targetBudget?: number | null
+  ) => {
+    setCart(newItems);
+    setEditingItemId(null);
+    if (targetBudget !== undefined) {
+      setMaxBudget(targetBudget);
+    }
+  };
+
+  const handleMergeCartFromListManager = (itemsToMerge: CartEntry[]) => {
+    setCart((prev) => {
+      const next = [...prev];
+      itemsToMerge.forEach((incoming) => {
+        const existingIdx = next.findIndex((e) => e.item.id === incoming.item.id);
+        if (existingIdx >= 0) {
+          next[existingIdx] = {
+            ...next[existingIdx],
+            qty: Math.min(99, next[existingIdx].qty + incoming.qty),
+          };
+        } else {
+          next.push({ ...incoming, item: { ...incoming.item } });
+        }
+      });
+      return next;
+    });
+  };
+
+  const estimateListBestTotal = (items: CartEntry[]) => {
+    if (items.length === 0) {
+      return {
+        total: 0,
+        storeName: getStoreMeta(activeStoreIds[0] || 'walmart').shortName,
+      };
+    }
+    let bestTotal = Infinity;
+    let bestStoreName = getStoreMeta(activeStoreIds[0] || 'walmart').shortName;
+
+    activeStoreIds.forEach((storeId) => {
+      const branch = getStoreBranch(storeId, currentRegion);
+      const meta = getStoreMeta(storeId);
+      let sub = 0;
+      items.forEach(({ item, qty }) => {
+        sub += getEffectiveUnitPrice(item, storeId) * qty;
+      });
+      const tax = sub * branch.taxRate;
+      const grand = Number((sub + tax).toFixed(2));
+      if (grand < bestTotal) {
+        bestTotal = grand;
+        bestStoreName = meta.shortName;
+      }
+    });
+
+    return {
+      total: bestTotal === Infinity ? 0 : bestTotal,
+      storeName: bestStoreName,
+    };
   };
 
   const loadPresetCart = (presetType: 'essentials' | 'bbq' | 'breakfast') => {
@@ -1352,6 +1558,136 @@ export default function App() {
     }
   ) => {
     handleSyncReceiptPricesToStore(storeId, [item], true);
+  };
+
+  // Apply a Weekly Special or Price Drop Alert directly to a cart item & catalog item
+  const handleApplySpecialToCartItem = (
+    itemId: string,
+    storeId: StoreId,
+    specialUnitPrice: number,
+    promoHeadline: string,
+    pinStore: boolean
+  ) => {
+    const cleanSpecial = Number(Math.max(0.05, specialUnitPrice).toFixed(2));
+    setUseLoyaltyCards(true);
+
+    setCatalogItems((prev) =>
+      prev.map((catItem) => {
+        if (catItem.id !== itemId) return catItem;
+        const existing = getStorePricingEntry(catItem, storeId);
+        return {
+          ...catItem,
+          prices: {
+            ...catItem.prices,
+            [storeId]: {
+              ...existing,
+              loyaltyPrice: cleanSpecial,
+              storeBrandPrice: Math.min(existing.storeBrandPrice, cleanSpecial),
+              promoLabel: promoHeadline,
+            },
+          },
+        };
+      })
+    );
+
+    setCart((prev) =>
+      prev.map((entry) => {
+        if (entry.item.id !== itemId) return entry;
+        const existing = getStorePricingEntry(entry.item, storeId);
+        return {
+          ...entry,
+          pinnedStore: pinStore ? storeId : entry.pinnedStore,
+          item: {
+            ...entry.item,
+            prices: {
+              ...entry.item.prices,
+              [storeId]: {
+                ...existing,
+                loyaltyPrice: cleanSpecial,
+                storeBrandPrice: Math.min(existing.storeBrandPrice, cleanSpecial),
+                promoLabel: promoHeadline,
+              },
+            },
+          },
+        };
+      })
+    );
+
+    setPriceStatusMessage(
+      `Locked in ${getStoreMeta(storeId).shortName} weekly special ($${cleanSpecial.toFixed(2)} · ${promoHeadline}).`
+    );
+  };
+
+  const handleApplyAllSpecialsToCart = (
+    alerts: Array<{
+      itemId: string;
+      storeId: StoreId;
+      specialUnitPrice: number;
+      promoHeadline: string;
+    }>
+  ) => {
+    if (!alerts || alerts.length === 0) return;
+    setUseLoyaltyCards(true);
+
+    setCatalogItems((prev) =>
+      prev.map((catItem) => {
+        const matchingAlerts = alerts.filter((a) => a.itemId === catItem.id);
+        if (matchingAlerts.length === 0) return catItem;
+        const nextPrices = { ...catItem.prices };
+        matchingAlerts.forEach((a) => {
+          const clean = Number(Math.max(0.05, a.specialUnitPrice).toFixed(2));
+          const existing = getStorePricingEntry(catItem, a.storeId);
+          nextPrices[a.storeId] = {
+            ...existing,
+            loyaltyPrice: clean,
+            storeBrandPrice: Math.min(existing.storeBrandPrice, clean),
+            promoLabel: a.promoHeadline,
+          };
+        });
+        return {
+          ...catItem,
+          prices: nextPrices,
+        };
+      })
+    );
+
+    setCart((prev) =>
+      prev.map((entry) => {
+        const matchingAlerts = alerts.filter((a) => a.itemId === entry.item.id);
+        if (matchingAlerts.length === 0) return entry;
+        const nextPrices = { ...entry.item.prices };
+        let bestStoreForEntry: StoreId | undefined;
+        let bestPrice = Infinity;
+
+        matchingAlerts.forEach((a) => {
+          const clean = Number(Math.max(0.05, a.specialUnitPrice).toFixed(2));
+          const existing = getStorePricingEntry(entry.item, a.storeId);
+          nextPrices[a.storeId] = {
+            ...existing,
+            loyaltyPrice: clean,
+            storeBrandPrice: Math.min(existing.storeBrandPrice, clean),
+            promoLabel: a.promoHeadline,
+          };
+          if (clean < bestPrice) {
+            bestPrice = clean;
+            bestStoreForEntry = a.storeId;
+          }
+        });
+
+        return {
+          ...entry,
+          pinnedStore: bestStoreForEntry || entry.pinnedStore,
+          item: {
+            ...entry.item,
+            prices: nextPrices,
+          },
+        };
+      })
+    );
+
+    setPriceStatusMessage(
+      `Applied ${alerts.length} active weekly special price drops to your grocery list.`
+    );
   };
 
   // Start editing a specific row in the list (populates prices for all available stores)
@@ -2208,10 +2544,10 @@ export default function App() {
   const checkedCount = cart.filter((c) => c.checked).length;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAFAFA] text-slate-900">
+    <div className="min-h-screen flex flex-col bg-[#FAFAFA] text-slate-900 pb-20 md:pb-0">
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-6 py-3.5">
-        <div className="max-w-[1360px] mx-auto flex items-center justify-between gap-8">
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-3.5 sm:px-6 py-2.5 sm:py-3.5">
+        <div className="max-w-[1360px] mx-auto flex items-center justify-between gap-3 sm:gap-8">
           {/* Zone 1: Single text element wordmark */}
           <a
             href="#top"
@@ -2236,6 +2572,17 @@ export default function App() {
               }`}
             >
               My List & Price Compare ({cart.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSection('shopping_lists')}
+              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+                activeSection === 'shopping_lists'
+                  ? 'text-slate-900 underline underline-offset-8 decoration-2 decoration-emerald-700'
+                  : ''
+              }`}
+            >
+              Lists Manager
             </button>
             <button
               type="button"
@@ -2280,6 +2627,17 @@ export default function App() {
               }`}
             >
               Gemini Savings Chat
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSection('guide_changelog')}
+              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+                activeSection === 'guide_changelog'
+                  ? 'text-slate-900 underline underline-offset-8 decoration-2 decoration-emerald-700'
+                  : ''
+              }`}
+            >
+              Guide & Changelog
             </button>
           </nav>
 
@@ -2329,9 +2687,9 @@ export default function App() {
       </header>
 
       {/* ZIP Code & Shopping Mode Control Strip */}
-      <section className="bg-white border-b border-slate-200 px-6 py-5">
-        <div className="max-w-[1360px] mx-auto space-y-5">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+      <section className="bg-white border-b border-slate-200 px-3.5 sm:px-6 py-3.5 sm:py-5">
+        <div className="max-w-[1360px] mx-auto space-y-3.5 sm:space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 sm:gap-6">
             {/* Left: Headline & Local Store Context */}
             <div className="space-y-1">
               <div className="text-xs text-slate-500 flex flex-wrap items-center gap-2">
@@ -2756,20 +3114,20 @@ export default function App() {
           )}
 
           {/* Strategy Mode Selector Bar + Pricing Toggles */}
-          <div className="pt-4 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="pt-3.5 sm:pt-4 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4">
             {/* Primary Mode Toggle: Best Overall vs Go Individually */}
-            <div className="flex flex-wrap items-center gap-2 p-1 bg-slate-100 rounded-xl w-fit">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 sm:gap-2 p-1 bg-slate-100 rounded-xl w-full sm:w-fit">
               <button
                 type="button"
                 onClick={() => setStrategyMode('best_overall')}
-                className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   strategyMode === 'best_overall'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Store className="w-4 h-4 text-emerald-700" />
-                <span>Best Overall (1-Store Trip)</span>
+                <Store className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-700 shrink-0" />
+                <span className="truncate">1-Store Trip</span>
                 <span className="font-mono text-emerald-700">
                   ${pricingAnalysis.cheapestSingleStore.grandTotal.toFixed(2)}
                 </span>
@@ -2778,14 +3136,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setStrategyMode('go_individually')}
-                className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   strategyMode === 'go_individually'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Split className="w-4 h-4 text-emerald-700" />
-                <span>Go Individually (Cherry-Pick Cheapest Per Item)</span>
+                <Split className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-700 shrink-0" />
+                <span className="truncate">Split-Store</span>
                 <span className="font-mono text-emerald-700">
                   ${pricingAnalysis.splitGrandTotal.toFixed(2)}
                 </span>
@@ -2793,7 +3151,7 @@ export default function App() {
             </div>
 
             {/* Pricing Filters (Loyalty, Store Brand, Fuel) */}
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap">
               <button
                 type="button"
                 onClick={() => setUseLoyaltyCards((v) => !v)}
@@ -2842,10 +3200,12 @@ export default function App() {
         {(
           [
             { id: 'comparator', label: `My List (${cart.length})` },
+            { id: 'shopping_lists', label: 'Lists Manager' },
             { id: 'recipes_receipts', label: 'Recipes & Receipts' },
             { id: 'catalog', label: 'Aisle Catalog' },
             { id: 'visualizer', label: '1K/2K/4K Studio' },
             { id: 'advisor', label: 'Gemini Chat' },
+            { id: 'guide_changelog', label: 'Guide & Changelog' },
           ] as Array<{ id: ActiveSection; label: string }>
         ).map((tab) => (
           <button
@@ -2891,11 +3251,46 @@ export default function App() {
       </div>
 
       {/* Main Content Container */}
-      <main className="flex-1 max-w-[1360px] w-full mx-auto px-6 py-8 space-y-8">
-        {/* Top Selected Stores Scoreboard Strip */}
+      <main className="flex-1 max-w-[1360px] w-full mx-auto px-3.5 sm:px-6 py-4 sm:py-8 space-y-4 sm:space-y-6">
+        {/* Maximum Trip Budget Guardrail & Over-Budget Alert Banner */}
+        <BudgetGuardrailBanner
+          maxBudget={maxBudget}
+          onUpdateMaxBudget={setMaxBudget}
+          strategyMode={strategyMode}
+          onSetStrategyMode={setStrategyMode}
+          activeStrategyTotal={activeStrategyTotal}
+          activeStrategyLabel={activeStrategyLabel}
+          splitGrandTotal={pricingAnalysis.splitGrandTotal}
+          extraSavingsFromSplit={pricingAnalysis.extraSavingsOverBestSingle}
+          useStoreBrands={useStoreBrands}
+          onEnableStoreBrands={() => setUseStoreBrands(true)}
+          useLoyaltyCards={useLoyaltyCards}
+          onEnableLoyaltyCards={() => setUseLoyaltyCards(true)}
+          topCostItems={topCostImpactItems}
+          onDecreaseItemQty={(itemId) => updateQty(itemId, -1)}
+          onRemoveItem={removeItem}
+          onSortByCostImpact={() => {
+            setActiveSection('comparator');
+            setListSortBy('total_cost_impact');
+          }}
+        />
+
+        {/* Weekly Specials & Significant Price Drop Notification Center for Active Stores */}
+        <WeeklySpecialsAlertCenter
+          cart={cart}
+          activeStoreIds={activeStoreIds}
+          getStoreMeta={getStoreMeta}
+          getStorePricingEntry={getStorePricingEntry}
+          useLoyaltyCards={useLoyaltyCards}
+          onEnableLoyaltyCards={() => setUseLoyaltyCards(true)}
+          onApplySpecialToCartItem={handleApplySpecialToCartItem}
+          onApplyAllSpecialsToCart={handleApplyAllSpecialsToCart}
+        />
+
+        {/* Top Selected Stores Scoreboard Strip (Horizontal Scroll-Snap on Mobile, Grid on Desktop) */}
         <section
           aria-label="Store Totals Overview"
-          className={`grid grid-cols-1 ${
+          className={`flex md:grid overflow-x-auto md:overflow-visible snap-x snap-mandatory pb-1 md:pb-0 ${
             pricingAnalysis.singleStoreTotals.length === 1
               ? 'md:grid-cols-1'
               : pricingAnalysis.singleStoreTotals.length === 2
@@ -2903,7 +3298,7 @@ export default function App() {
               : pricingAnalysis.singleStoreTotals.length >= 4
               ? 'md:grid-cols-2 lg:grid-cols-4'
               : 'md:grid-cols-3'
-          } gap-5`}
+          } gap-3.5 sm:gap-5`}
         >
           {pricingAnalysis.singleStoreTotals.map((storeSummary) => {
             const isBestOverall =
@@ -2915,7 +3310,7 @@ export default function App() {
             return (
               <div
                 key={storeSummary.storeId}
-                className={`bg-white rounded-xl p-5 border transition-all flex flex-col justify-between ${
+                className={`min-w-[265px] sm:min-w-[290px] md:min-w-0 snap-center shrink-0 bg-white rounded-xl p-4 sm:p-5 border transition-all flex flex-col justify-between ${
                   strategyMode === 'best_overall' && isBestOverall
                     ? 'border-emerald-600 ring-1 ring-emerald-600'
                     : 'border-slate-200'
@@ -2981,6 +3376,19 @@ export default function App() {
             );
           })}
         </section>
+
+        {/* Geographic Coordinate Map & Split-Store Distance Cost Visualizer */}
+        <StoreDistanceMapVisualizer
+          currentRegion={currentRegion}
+          singleStoreTotals={pricingAnalysis.singleStoreTotals}
+          cheapestSingleStore={pricingAnalysis.cheapestSingleStore}
+          buckets={pricingAnalysis.buckets}
+          strategyMode={strategyMode}
+          onSetStrategyMode={setStrategyMode}
+          includeGasEstimate={includeGasEstimate}
+          onToggleIncludeGas={() => setIncludeGasEstimate((v) => !v)}
+          extraSavingsOverBestSingle={pricingAnalysis.extraSavingsOverBestSingle}
+        />
 
         {/* SECTION 1: GROCERY LIST BUILDER, EDITOR & PRICE COMPARATOR */}
         {activeSection === 'comparator' && (
@@ -3092,9 +3500,9 @@ export default function App() {
                 {/* Single-Item Add Form with Quantity, Size/Unit & Category */}
                 <form
                   onSubmit={handleAddSingleItem}
-                  className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-1"
+                  className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 pt-1"
                 >
-                  <div className="sm:col-span-5 relative">
+                  <div className="col-span-2 sm:col-span-5 relative">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
@@ -3102,11 +3510,11 @@ export default function App() {
                       onChange={(e) => setNewItemName(e.target.value)}
                       placeholder="Item name (e.g., Almond Milk, Bacon, Apples)..."
                       aria-label="Grocery item name"
-                      className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-600"
+                      className="w-full pl-9 pr-3 py-2.5 sm:py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-600"
                     />
                   </div>
 
-                  <div className="sm:col-span-2">
+                  <div className="col-span-1 sm:col-span-2">
                     <input
                       type="number"
                       min={1}
@@ -3115,26 +3523,26 @@ export default function App() {
                       onChange={(e) => setNewItemQty(Math.max(1, parseInt(e.target.value, 10) || 1))}
                       aria-label="Quantity"
                       placeholder="Qty"
-                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-600"
+                      className="w-full px-3 py-2.5 sm:py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-600"
                     />
                   </div>
 
-                  <div className="sm:col-span-2">
+                  <div className="col-span-1 sm:col-span-2">
                     <input
                       type="text"
                       value={newItemUnit}
                       onChange={(e) => setNewItemUnit(e.target.value)}
                       aria-label="Unit or package size"
                       placeholder="Size (e.g. 16 oz)"
-                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-600"
+                      className="w-full px-3 py-2.5 sm:py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-600"
                     />
                   </div>
 
-                  <div className="sm:col-span-3 flex items-center gap-2">
+                  <div className="col-span-2 sm:col-span-3 flex items-center gap-2">
                     <button
                       type="submit"
                       disabled={isAddingItem || !newItemName.trim()}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 h-full"
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 h-full cursor-pointer"
                     >
                       {isAddingItem ? (
                         <>
@@ -3807,6 +4215,13 @@ export default function App() {
                     >
                       Breakfast Bundle (9)
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection('shopping_lists')}
+                      className="px-2.5 py-1 font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      Manage Saved Lists
+                    </button>
                   </div>
 
                   {cart.length > 0 && (
@@ -3896,67 +4311,153 @@ export default function App() {
 
               {/* High-Density Editable Item Comparison Table */}
               <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900">
-                      Your Editable Grocery List ({cart.length} line items ·{' '}
-                      {cart.reduce((s, e) => s + e.qty, 0)} total units)
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Tap any store price or the pencil icon to enter exact shelf prices, or click{' '}
-                      <span className="font-medium text-slate-700">Refresh Store Prices</span> to sync verified 2025/2026 prices.
-                    </p>
-                    {priceStatusMessage && (
-                      <p className="text-xs font-medium text-emerald-700 mt-1">
-                        {priceStatusMessage}
+                <div className="px-5 py-4 border-b border-slate-200 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        Your Editable Grocery List ({cart.length} line items ·{' '}
+                        {cart.reduce((s, e) => s + e.qty, 0)} total units)
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Sort by <span className="font-semibold text-slate-700">Total Cost Impact</span> or{' '}
+                        <span className="font-semibold text-slate-700">Cheapest Per Item</span> to spot your biggest savings opportunities, or tap any price to edit.
                       </p>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowShelfNormalizer(true);
-                        void startLiveCameraScan({ mode: 'slot', slot: 'A' });
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      title="Open live rear camera to scan a retail shelf tag and normalize $/oz or $/fl oz"
-                    >
-                      {isScanningTagA ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>Scanning...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Camera className="w-3.5 h-3.5" />
-                          <span>Scan Tag</span>
-                        </>
+                      {priceStatusMessage && (
+                        <p className="text-xs font-medium text-emerald-700 mt-1">
+                          {priceStatusMessage}
+                        </p>
                       )}
-                    </button>
+                    </div>
 
-                    {cart.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        disabled={isRefreshingPrices}
-                        onClick={handleRefreshAllCartPrices}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                        onClick={() => {
+                          setShowShelfNormalizer(true);
+                          void startLiveCameraScan({ mode: 'slot', slot: 'A' });
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        title="Open live rear camera to scan a retail shelf tag and normalize $/oz or $/fl oz"
                       >
-                        {isRefreshingPrices ? (
+                        {isScanningTagA ? (
                           <>
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            <span>Refreshing Prices...</span>
+                            <span>Scanning...</span>
                           </>
                         ) : (
                           <>
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            <span>Refresh Store Prices</span>
+                            <Camera className="w-3.5 h-3.5" />
+                            <span>Scan Tag</span>
                           </>
                         )}
                       </button>
-                    )}
+
+                      {cart.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={isRefreshingPrices}
+                          onClick={handleRefreshAllCartPrices}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                        >
+                          {isRefreshingPrices ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Refreshing Prices...</span>
+                            </>
+                          ) : (
+                            <>
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Refresh Store Prices</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
                   </div>
+
+                  {/* Sort Grocery List & Savings Opportunity Filter Bar */}
+                  {cart.length > 1 && (
+                    <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-semibold text-slate-600 mr-1">
+                          Sort List By:
+                        </span>
+                        {(
+                          [
+                            { id: 'default', label: 'Default Order' },
+                            {
+                              id: 'total_cost_impact',
+                              label: 'Total Cost Impact (Highest $ First)',
+                            },
+                            {
+                              id: 'cheapest_per_item',
+                              label: 'Cheapest Per Item (Lowest $ First)',
+                            },
+                            {
+                              id: 'biggest_savings',
+                              label: 'Biggest Store Savings Spread',
+                            },
+                            {
+                              id: 'normalized_unit_rate',
+                              label: 'Lowest $/oz or $/fl oz',
+                            },
+                          ] as Array<{ id: ListSortOption; label: string }>
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setListSortBy(opt.id)}
+                            className={`px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                              listSortBy === opt.id
+                                ? 'bg-slate-900 text-white border-slate-900 font-semibold'
+                                : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300 hover:text-slate-900'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {listSortBy !== 'default' && sortedLineComparisons.length > 0 && (
+                        <div className="text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md">
+                          {listSortBy === 'total_cost_impact' && (
+                            <span>
+                              Top Cost Driver:{' '}
+                              <strong>{sortedLineComparisons[0].item.name}</strong> ($
+                              {(strategyMode === 'best_overall'
+                                ? sortedLineComparisons[0].bestSingleLineTotal
+                                : sortedLineComparisons[0].lineTotal
+                              ).toFixed(2)}{' '}
+                              total impact)
+                            </span>
+                          )}
+                          {listSortBy === 'cheapest_per_item' && (
+                            <span>
+                              Lowest Unit Price:{' '}
+                              <strong>{sortedLineComparisons[0].item.name}</strong> ($
+                              {sortedLineComparisons[0].minUnitPrice.toFixed(2)}/ea at{' '}
+                              {getStoreMeta(sortedLineComparisons[0].cheapestAutoStore).shortName})
+                            </span>
+                          )}
+                          {listSortBy === 'biggest_savings' && (
+                            <span>
+                              Biggest Savings Opportunity:{' '}
+                              <strong>{sortedLineComparisons[0].item.name}</strong> (Saves $
+                              {sortedLineComparisons[0].savedVsHighest.toFixed(2)} at{' '}
+                              {getStoreMeta(sortedLineComparisons[0].cheapestAutoStore).shortName})
+                            </span>
+                          )}
+                          {listSortBy === 'normalized_unit_rate' && (
+                            <span>
+                              Best Unit Rate:{' '}
+                              <strong>{sortedLineComparisons[0].item.name}</strong> (
+                              {sortedLineComparisons[0].normalizedUnit.formattedPrimary})
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {cart.length === 0 ? (
@@ -3985,7 +4486,344 @@ export default function App() {
                     </div>
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <>
+                    {/* MOBILE-OPTIMIZED GROCERY ITEM CARDS (Zero Horizontal Scroll, Large Touch Targets) */}
+                    <div className="md:hidden divide-y divide-slate-200">
+                      {sortedLineComparisons.map((row) => {
+                        const {
+                          item,
+                          qty,
+                          checked,
+                          pricesByStore,
+                          cheapestAutoStore,
+                          chosenStore,
+                        } = row;
+                        const isEditing = editingItemId === item.id;
+
+                        if (isEditing) {
+                          return (
+                            <div key={item.id} className="p-4 bg-emerald-50/40 space-y-3">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-slate-900">
+                                  Editing: {item.name}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingItemId(null)}
+                                  className="px-2 py-1 text-xs text-slate-600 hover:text-slate-900 inline-flex items-center gap-1"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                  <span>Cancel</span>
+                                </button>
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-2.5">
+                                <div className="col-span-2">
+                                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                    Item Name
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={editForm.name}
+                                    onChange={(e) =>
+                                      setEditForm((f) => ({ ...f, name: e.target.value }))
+                                    }
+                                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                    Package Size / Unit
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={editForm.unit}
+                                    onChange={(e) =>
+                                      setEditForm((f) => ({ ...f, unit: e.target.value }))
+                                    }
+                                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                    Quantity
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={99}
+                                    value={editForm.qty}
+                                    onChange={(e) =>
+                                      setEditForm((f) => ({
+                                        ...f,
+                                        qty: Math.max(1, parseInt(e.target.value, 10) || 1),
+                                      }))
+                                    }
+                                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-3 gap-2">
+                                {activeStoreIds.map((sId) => {
+                                  const stMeta = getStoreMeta(sId);
+                                  return (
+                                    <div key={sId}>
+                                      <label className="block text-[10px] font-medium text-slate-600 mb-1 truncate">
+                                        {stMeta.shortName} ($)
+                                      </label>
+                                      <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0.05"
+                                        value={editForm.pricesByStore[sId] ?? ''}
+                                        onChange={(e) =>
+                                          setEditForm((f) => ({
+                                            ...f,
+                                            pricesByStore: {
+                                              ...f.pricesByStore,
+                                              [sId]: e.target.value,
+                                            },
+                                          }))
+                                        }
+                                        className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                                      />
+                                    </div>
+                                  );
+                                })}
+                              </div>
+
+                              <div className="flex items-center justify-end gap-2 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => saveEditedRow(item.id)}
+                                  className="w-full py-2.5 px-4 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg inline-flex items-center justify-center gap-1.5"
+                                >
+                                  <Check className="w-4 h-4" />
+                                  <span>Save Item Changes</span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div
+                            key={item.id}
+                            className={`p-3.5 space-y-3 transition-colors ${
+                              checked ? 'bg-slate-50/70 opacity-65' : 'bg-white'
+                            }`}
+                          >
+                            {/* Top Row: Check-off + Title + Impact */}
+                            <div className="flex items-start justify-between gap-2.5">
+                              <div className="flex items-start gap-2.5 min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleItemChecked(item.id)}
+                                  aria-label={`Mark ${item.name} as ${
+                                    checked ? 'incomplete' : 'complete'
+                                  }`}
+                                  className="w-8 h-8 rounded-lg border border-slate-200 flex items-center justify-center text-slate-500 hover:text-emerald-700 shrink-0 mt-0.5"
+                                >
+                                  {checked ? (
+                                    <CheckSquare className="w-4 h-4 text-emerald-700" />
+                                  ) : (
+                                    <Square className="w-4 h-4" />
+                                  )}
+                                </button>
+
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span
+                                      className={`text-sm font-bold text-slate-900 ${
+                                        checked ? 'line-through text-slate-500' : ''
+                                      }`}
+                                    >
+                                      {useStoreBrands
+                                        ? getStorePricingEntry(item, chosenStore).storeBrandName
+                                        : item.name}
+                                    </span>
+                                    {row.isCategoryBestValue && (
+                                      <span className="text-[11px] font-bold text-emerald-700">
+                                        Best Value · -{row.categorySavedPct}%
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="text-xs text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
+                                    <span>{item.category}</span>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{item.unit}</span>
+                                    {row.normalizedUnit.isValid && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="font-mono font-semibold text-slate-700">
+                                          {row.normalizedUnit.formattedPrimary}
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="text-right shrink-0">
+                                <div className="text-sm font-bold font-mono text-slate-900">
+                                  $
+                                  {(strategyMode === 'best_overall'
+                                    ? row.bestSingleLineTotal
+                                    : row.lineTotal
+                                  ).toFixed(2)}
+                                </div>
+                                <div className="text-[10px] font-mono text-emerald-700">
+                                  {row.savedVsHighest >= 0.05
+                                    ? `Saves $${row.savedVsHighest.toFixed(2)}`
+                                    : `${qty}x unit`}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Store Prices Grid (Tap any store tile to edit price) */}
+                            <div className="grid grid-cols-3 gap-1.5 text-xs font-mono">
+                              {activeStoreIds.map((sId) => {
+                                const unitP = pricesByStore[sId];
+                                const totalP = unitP * qty;
+                                const isLowest = cheapestAutoStore === sId;
+                                return (
+                                  <button
+                                    key={sId}
+                                    type="button"
+                                    onClick={() =>
+                                      startEditingRow({
+                                        item,
+                                        qty,
+                                        pinnedStore: row.pinnedStore,
+                                        checked,
+                                      })
+                                    }
+                                    className={`p-2 rounded-lg border text-left transition-colors ${
+                                      isLowest
+                                        ? 'bg-emerald-50/70 border-emerald-300 text-emerald-950 font-semibold'
+                                        : 'bg-slate-50 border-slate-200/80 text-slate-700'
+                                    }`}
+                                  >
+                                    <div className="font-sans text-[10px] text-slate-500 truncate flex items-center justify-between">
+                                      <span className="truncate">{getStoreMeta(sId).shortName}</span>
+                                      {isLowest && (
+                                        <span className="text-emerald-700 font-bold">Low</span>
+                                      )}
+                                    </div>
+                                    <div className="text-xs font-bold mt-0.5">
+                                      ${totalP.toFixed(2)}
+                                    </div>
+                                    <div className="text-[10px] text-slate-400">
+                                      ${unitP.toFixed(2)}/ea
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {/* Bottom Bar: Thumb-Friendly Quantity Stepper + Store Override + Scan/Edit/Delete */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => updateQty(item.id, -1)}
+                                  aria-label={`Decrease quantity of ${item.name}`}
+                                  className="w-8 h-8 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center text-slate-700 active:bg-slate-200"
+                                >
+                                  <Minus className="w-3.5 h-3.5" />
+                                </button>
+                                <span className="w-8 text-center font-mono text-xs font-bold text-slate-900">
+                                  {qty}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => updateQty(item.id, 1)}
+                                  aria-label={`Increase quantity of ${item.name}`}
+                                  className="w-8 h-8 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center text-slate-700 active:bg-slate-200"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+
+                              {strategyMode === 'go_individually' && (
+                                <select
+                                  value={row.pinnedStore}
+                                  onChange={(e) =>
+                                    setItemStoreOverride(
+                                      item.id,
+                                      e.target.value as StoreId | 'auto'
+                                    )
+                                  }
+                                  aria-label={`Select store for ${item.name}`}
+                                  className="text-xs font-medium bg-slate-100 border border-slate-200 rounded-lg px-2 py-1.5 text-slate-800"
+                                >
+                                  <option value="auto">
+                                    Auto ({getStoreMeta(cheapestAutoStore).shortName})
+                                  </option>
+                                  {activeStoreIds.map((sId) => (
+                                    <option key={sId} value={sId}>
+                                      Pin {getStoreMeta(sId).shortName}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setShowShelfNormalizer(true);
+                                    void startLiveCameraScan({
+                                      mode: 'row',
+                                      entry: {
+                                        item,
+                                        qty,
+                                        pinnedStore: row.pinnedStore,
+                                        checked,
+                                      },
+                                      store: chosenStore,
+                                    });
+                                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                                  }}
+                                  className="px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg inline-flex items-center gap-1"
+                                >
+                                  <Camera className="w-3.5 h-3.5" />
+                                  <span>Tag</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    startEditingRow({
+                                      item,
+                                      qty,
+                                      pinnedStore: row.pinnedStore,
+                                      checked,
+                                    })
+                                  }
+                                  aria-label={`Edit ${item.name}`}
+                                  className="p-2 text-slate-500 hover:text-slate-900 bg-slate-100 rounded-lg"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => removeItem(item.id)}
+                                  aria-label={`Remove ${item.name}`}
+                                  className="p-2 text-slate-500 hover:text-red-600 bg-slate-100 rounded-lg"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* DESKTOP HIGH-DENSITY COMPARISON TABLE */}
+                    <div className="hidden md:block overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold text-slate-500">
@@ -4006,7 +4844,7 @@ export default function App() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 text-sm">
-                        {pricingAnalysis.lineComparisons.map((row) => {
+                        {sortedLineComparisons.map((row) => {
                           const {
                             item,
                             qty,
@@ -4229,6 +5067,11 @@ export default function App() {
                                       Best Value · Save {row.categorySavedPct}%
                                     </span>
                                   )}
+                                  {row.savedVsHighest >= 0.05 && (
+                                    <span className="text-[11px] font-mono font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded">
+                                      Save ${row.savedVsHighest.toFixed(2)} vs. high store
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="text-xs text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
                                   <span>{item.category}</span>
@@ -4247,6 +5090,29 @@ export default function App() {
                                       )}
                                     </>
                                   )}
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-mono text-[11px] text-slate-600">
+                                    Impact: $
+                                    {(strategyMode === 'best_overall'
+                                      ? row.bestSingleLineTotal
+                                      : row.lineTotal
+                                    ).toFixed(2)}{' '}
+                                    (
+                                    {(() => {
+                                      const denom =
+                                        strategyMode === 'best_overall'
+                                          ? pricingAnalysis.cheapestSingleStore.subtotal
+                                          : pricingAnalysis.splitSubtotal;
+                                      const num =
+                                        strategyMode === 'best_overall'
+                                          ? row.bestSingleLineTotal
+                                          : row.lineTotal;
+                                      return denom > 0
+                                        ? `${((num / denom) * 100).toFixed(0)}% of list`
+                                        : '0% of list';
+                                    })()}
+                                    )
+                                  </span>
                                 </div>
                               </td>
 
@@ -4422,6 +5288,7 @@ export default function App() {
                       </tbody>
                     </table>
                   </div>
+                  </>
                 )}
               </div>
 
@@ -4842,14 +5709,35 @@ export default function App() {
             <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div>
                 <h2 className="text-lg font-bold text-slate-900">
-                  Regional Grocery Aisle Catalog (ZIP {zipCode})
+                  Regional Grocery Aisle Catalog & Price History Trends (ZIP {zipCode})
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Compare shelf & loyalty prices across {activeStoreIds.map((id) => getStoreMeta(id).shortName).join(', ')} before adding or removing items from your list.
+                  Compare shelf prices, normalized unit rates, and 6-month price history sparklines across{' '}
+                  {activeStoreIds.map((id) => getStoreMeta(id).shortName).join(', ')}.
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
+                {/* Sparkline Store Basis Selector */}
+                <div className="flex items-center gap-1.5 bg-slate-100 px-2.5 py-1.5 rounded-lg border border-slate-200">
+                  <span className="text-xs font-medium text-slate-600">Trend Basis:</span>
+                  <select
+                    value={sparklineStoreFilter}
+                    onChange={(e) =>
+                      setSparklineStoreFilter(e.target.value as StoreId | 'lowest')
+                    }
+                    aria-label="Sparkline store basis"
+                    className="text-xs font-bold text-slate-900 bg-transparent focus:outline-none cursor-pointer"
+                  >
+                    <option value="lowest">Lowest Selected Store</option>
+                    {activeStoreIds.map((sId) => (
+                      <option key={sId} value={sId}>
+                        {getStoreMeta(sId).shortName} Only
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 <div className="relative">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
@@ -4869,6 +5757,116 @@ export default function App() {
                 </button>
               </div>
             </div>
+
+            {/* Selected Items Price History Trend Comparison Deck */}
+            {selectedCatalogTrendIds.length > 0 && (
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <span>
+                        Selected Items Price History Trends ({selectedCatalogTrendIds.length}{' '}
+                        Pinned)
+                      </span>
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Hover or tap any data node on a sparkline to inspect monthly shelf prices & verified receipt scans. Click &ldquo;Track Trend&rdquo; on any catalog card below to add or remove items.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedCatalogTrendIds(
+                          cart.slice(0, 6).map((entry) => entry.item.id)
+                        )
+                      }
+                      className="px-2.5 py-1 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors cursor-pointer"
+                    >
+                      Sync to My Cart Items
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCatalogTrendIds([])}
+                      className="px-2.5 py-1 text-xs font-medium text-slate-500 hover:text-slate-900"
+                    >
+                      Clear Pinned
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {selectedCatalogTrendIds
+                    .map((id) => catalogItems.find((c) => c.id === id))
+                    .filter((item): item is GroceryCatalogItem => Boolean(item))
+                    .map((item) => {
+                      const inCart = cart.find((c) => c.item.id === item.id);
+                      const minP = Math.min(
+                        ...activeStoreIds.map((sId) => getEffectiveUnitPrice(item, sId))
+                      );
+
+                      return (
+                        <div
+                          key={`trend-pin-${item.id}`}
+                          className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/20 flex flex-col justify-between"
+                        >
+                          <div>
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-[11px] text-slate-500">
+                                  {item.category} · {item.unit}
+                                </div>
+                                <div className="text-sm font-bold text-slate-900 truncate">
+                                  {item.name}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => toggleCatalogTrendSelection(item.id)}
+                                title="Unpin from Price History Deck"
+                                className="p-1 text-slate-400 hover:text-slate-700 rounded shrink-0 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            <CatalogPriceSparkline
+                              item={item}
+                              activeStoreIds={activeStoreIds}
+                              getStoreMeta={getStoreMeta}
+                              getEffectiveUnitPrice={getEffectiveUnitPrice}
+                              selectedStoreFilter={sparklineStoreFilter}
+                            />
+                          </div>
+
+                          <div className="mt-3 pt-2.5 border-t border-slate-200/70 flex items-center justify-between text-xs">
+                            <span className="text-slate-600">
+                              Current Best:{' '}
+                              <strong className="font-mono text-slate-900">
+                                ${minP.toFixed(2)}
+                              </strong>
+                            </span>
+                            {inCart ? (
+                              <span className="font-mono font-semibold text-emerald-800">
+                                {inCart.qty} in list
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => addCatalogItemToCart(item, 1)}
+                                className="px-2.5 py-1 text-[11px] font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md cursor-pointer"
+                              >
+                                + Add to List
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
 
             {/* Category Filter Bar */}
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
@@ -4939,6 +5937,7 @@ export default function App() {
 
                 return catalogWithNorm.map(({ item, storePrices, minP, norm }) => {
                   const inCart = cart.find((c) => c.item.id === item.id);
+                  const isTrendSelected = selectedCatalogTrendIds.includes(item.id);
                   const key = `${item.category}::${norm.family}`;
                   const st = catStats.get(key);
                   const isBestValue =
@@ -4951,7 +5950,9 @@ export default function App() {
                   return (
                     <div
                       key={item.id}
-                      className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between"
+                      className={`bg-white border rounded-xl p-5 flex flex-col justify-between transition-colors ${
+                        isTrendSelected ? 'border-emerald-500 ring-1 ring-emerald-500/40' : 'border-slate-200'
+                      }`}
                     >
                       <div>
                         <div className="text-xs text-slate-500 flex flex-wrap items-center justify-between gap-1.5">
@@ -4960,11 +5961,30 @@ export default function App() {
                             <span aria-hidden="true">·</span>
                             <span>{item.unit}</span>
                           </div>
-                          {isBestValue && (
-                            <span className="font-bold text-emerald-700">
-                              Best Value · Save {savedPct}%
-                            </span>
-                          )}
+                          <div className="flex items-center gap-2">
+                            {isBestValue && (
+                              <span className="font-bold text-emerald-700">
+                                Best Value · Save {savedPct}%
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => toggleCatalogTrendSelection(item.id)}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded border transition-colors cursor-pointer ${
+                                isTrendSelected
+                                  ? 'bg-emerald-700 text-white border-emerald-700'
+                                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:text-slate-900'
+                              }`}
+                              title="Pin or unpin this item in the Selected Items Price History comparison deck"
+                            >
+                              {isTrendSelected ? (
+                                <CheckSquare className="w-3 h-3" />
+                              ) : (
+                                <Square className="w-3 h-3" />
+                              )}
+                              <span>{isTrendSelected ? 'Pinned Trend' : 'Track Trend'}</span>
+                            </button>
+                          </div>
                         </div>
                         <h3 className="text-base font-semibold text-slate-900 mt-1">
                           {useStoreBrands
@@ -4995,6 +6015,16 @@ export default function App() {
                             </div>
                           ))}
                         </div>
+
+                        {/* Interactive 6-Month Price History Sparkline directly inside every Catalog Card */}
+                        <CatalogPriceSparkline
+                          item={item}
+                          activeStoreIds={activeStoreIds}
+                          getStoreMeta={getStoreMeta}
+                          getEffectiveUnitPrice={getEffectiveUnitPrice}
+                          selectedStoreFilter={sparklineStoreFilter}
+                          compact
+                        />
                       </div>
 
                       <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
@@ -5058,39 +6088,166 @@ export default function App() {
             cartSummary={chatbotSummaryPayload}
           />
         )}
+
+        {/* SECTION 5: SHOPPING LIST MANAGER (Multi-List Workspace, Per-List Budgets & JSON Backup) */}
+        {activeSection === 'shopping_lists' && (
+          <ShoppingListManager
+            cart={cart}
+            maxBudget={maxBudget}
+            onReplaceCart={handleReplaceCartFromListManager}
+            onMergeIntoCart={handleMergeCartFromListManager}
+            onUpdateMaxBudget={setMaxBudget}
+            estimateListBestTotal={estimateListBestTotal}
+            onJumpToComparator={() => setActiveSection('comparator')}
+          />
+        )}
+
+        {/* SECTION 6: HOW TO USE GUIDE & RELEASE CHANGELOG */}
+        {activeSection === 'guide_changelog' && (
+          <GuideAndChangelogView
+            onOpenSection={(sec) => setActiveSection(sec)}
+            onTriggerShelfTagScanner={() => {
+              setShowShelfNormalizer(true);
+              void startLiveCameraScan({ mode: 'slot', slot: 'A' });
+            }}
+            onOpenStoreManager={() => setShowStoreManager(true)}
+            onSortByCostImpact={() => {
+              setActiveSection('comparator');
+              setListSortBy('total_cost_impact');
+            }}
+          />
+        )}
       </main>
 
       {/* Quiet Footer */}
-      <footer className="bg-white border-t border-slate-200 px-6 py-5 mt-12">
+      <footer className="bg-white border-t border-slate-200 px-4 sm:px-6 py-5 mt-8 sm:mt-12">
         <div className="max-w-[1360px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
-          <div>
+          <div className="text-center sm:text-left">
             CartScout Regional Grocery Price Optimizer · Comparing Food City, Food Lion, and Walmart by ZIP Code
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center justify-center gap-4">
             <button
               type="button"
               onClick={() => setActiveSection('comparator')}
-              className="hover:text-slate-900 transition-colors"
+              className="hover:text-slate-900 transition-colors cursor-pointer"
             >
               My List & Price Table
             </button>
             <button
               type="button"
+              onClick={() => setActiveSection('shopping_lists')}
+              className="hover:text-slate-900 transition-colors cursor-pointer"
+            >
+              Shopping List Manager
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSection('guide_changelog')}
+              className="hover:text-slate-900 transition-colors cursor-pointer"
+            >
+              How to Use Guide & Changelog
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveSection('visualizer')}
-              className="hover:text-slate-900 transition-colors"
+              className="hover:text-slate-900 transition-colors cursor-pointer"
             >
               1K/2K/4K Studio
             </button>
             <button
               type="button"
               onClick={() => setActiveSection('advisor')}
-              className="hover:text-slate-900 transition-colors"
+              className="hover:text-slate-900 transition-colors cursor-pointer"
             >
               Savings Advisor
             </button>
           </div>
         </div>
       </footer>
+
+      {/* Fixed Mobile Bottom Thumb Navigation & Quick-Scan Bar */}
+      <nav
+        aria-label="Mobile Bottom Navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-2 py-1.5 grid grid-cols-6 gap-1 shadow-lg"
+      >
+        <button
+          type="button"
+          onClick={() => setActiveSection('comparator')}
+          className={`flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-semibold transition-colors ${
+            activeSection === 'comparator'
+              ? 'text-emerald-800 bg-emerald-50'
+              : 'text-slate-600'
+          }`}
+        >
+          <ClipboardList className="w-4 h-4 mb-0.5" />
+          <span className="truncate">List ({cart.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSection('shopping_lists')}
+          className={`flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-semibold transition-colors ${
+            activeSection === 'shopping_lists'
+              ? 'text-emerald-800 bg-emerald-50'
+              : 'text-slate-600'
+          }`}
+        >
+          <CheckSquare className="w-4 h-4 mb-0.5" />
+          <span className="truncate">Lists</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setActiveSection('comparator');
+            setShowShelfNormalizer(true);
+            void startLiveCameraScan({ mode: 'slot', slot: 'A' });
+          }}
+          className="flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-bold text-white bg-emerald-700 active:bg-emerald-800"
+        >
+          <Camera className="w-4 h-4 mb-0.5" />
+          <span className="truncate">Scan Tag</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => openRecipeReceiptStudio('recipes')}
+          className={`flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-semibold transition-colors ${
+            activeSection === 'recipes_receipts'
+              ? 'text-emerald-800 bg-emerald-50'
+              : 'text-slate-600'
+          }`}
+        >
+          <Receipt className="w-4 h-4 mb-0.5" />
+          <span className="truncate">Receipts</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSection('catalog')}
+          className={`flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-semibold transition-colors ${
+            activeSection === 'catalog'
+              ? 'text-emerald-800 bg-emerald-50'
+              : 'text-slate-600'
+          }`}
+        >
+          <ShoppingBag className="w-4 h-4 mb-0.5" />
+          <span className="truncate">Catalog</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSection('guide_changelog')}
+          className={`flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-semibold transition-colors ${
+            activeSection === 'guide_changelog'
+              ? 'text-emerald-800 bg-emerald-50'
+              : 'text-slate-600'
+          }`}
+        >
+          <BookOpen className="w-4 h-4 mb-0.5" />
+          <span className="truncate">Guide</span>
+        </button>
+      </nav>
     </div>
   );
 }
