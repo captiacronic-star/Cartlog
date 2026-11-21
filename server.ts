@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const app = express();
 const PORT = 3000;
@@ -88,7 +88,8 @@ function getAiClient(apiVersion?: string) {
 async function generateWithFallback(
   ai: GoogleGenAI,
   preferredModel: string,
-  params: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>
+  params: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>,
+  options?: { fastMode?: boolean }
 ) {
   const candidates = Array.from(
     new Set([preferredModel, 'gemini-2.5-flash', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'])
@@ -96,8 +97,17 @@ async function generateWithFallback(
   let lastError: unknown = null;
   for (const modelName of candidates) {
     try {
+      const nextConfig: Record<string, any> = { ...(params.config || {}) };
+      if (options?.fastMode) {
+        if (modelName.startsWith('gemini-2.5')) {
+          nextConfig.thinkingConfig = { thinkingBudget: 0 };
+        } else if (modelName.startsWith('gemini-4')) {
+          nextConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+        }
+      }
       return await ai.models.generateContent({
         ...params,
+        config: nextConfig,
         model: modelName,
       });
     } catch (err: unknown) {
@@ -857,7 +867,7 @@ app.post('/api/fetch-online-prices', async (req, res) => {
       .map((it) => `- itemId: "${it.id}" -> ${it.name} (${it.unit})`)
       .join('\n');
 
-    const prompt = `Use Google Search to look up real, currently published online retail grocery prices and weekly ad deals near ${locationLabel} for the following stores and grocery items.
+    const prompt = `Search online grocery stores and weekly ads near ${locationLabel} for current published USD retail prices.
 
 STORES:
 ${storeListText}
@@ -865,19 +875,17 @@ ${storeListText}
 ITEMS:
 ${itemListText}
 
-STRICT RULES (CRITICAL):
-1. Search live online retailer pages, grocery delivery listings, and weekly circular ads (e.g., walmart.com, foodcity.com, foodlion.com, kroger.com, aldi.us, publix.com, target.com, instacart.com, flipp.com) for each requested store and item.
-2. NEVER guess, estimate, or invent a price. Only include a numeric "price" when you find an actual current published online price for that specific store and item size.
-3. If you cannot verify a real online price for a specific store/item pair from search results, set "price": null.
-4. "price" must be the regular/online unit price in USD (e.g., 3.48) for the listed package size. If a separate loyalty card or weekly ad sale price is published online, include it as "loyaltyPrice" (otherwise null).
-5. Include a short "promoLabel" (e.g., "Online Price", "Weekly Ad", "Rollback", "ValuCard Deal", "MVP Special") and "sourceLabel" (e.g., "Walmart.com", "FoodCity.com", "FoodLion.com", "Flipp Weekly Ad") and "sourceUrl" (the exact https:// URL if available, else null).
-6. Return ONLY valid JSON matching this exact schema (no markdown commentary outside the JSON):
+RULES:
+1. Use Google Search to check current online retailer listings, grocery delivery prices, and weekly ads (e.g., walmart.com, foodcity.com, foodlion.com, kroger.com, aldi.us, publix.com, target.com, instacart.com, doordash.com, flipp.com).
+2. Return ONLY actual published prices found in search results for the listed item & size. Never invent or copy prices across stores. If a store/item price is not found in search results, omit it or set "price": null.
+3. "price" is the regular online USD price (number, e.g. 3.12). Include "loyaltyPrice" only if a lower sale/member price is published (else null).
+4. Return ONLY valid raw JSON (no prose outside JSON):
 {
   "results": [
     {
-      "itemId": "exact-item-id-from-above",
+      "itemId": "exact-itemId-above",
       "prices": {
-        "exact-store-id-from-above": {
+        "exact-storeId-above": {
           "price": 3.12,
           "loyaltyPrice": null,
           "promoLabel": "Online Price",
@@ -890,12 +898,17 @@ STRICT RULES (CRITICAL):
 }`;
 
     const ai = getAiClient('v1beta');
-    const response = await generateWithFallback(ai, 'gemini-2.5-flash', {
-      contents: prompt,
-      config: {
-        tools: [{ googleSearch: {} }],
+    const response = await generateWithFallback(
+      ai,
+      'gemini-2.5-flash',
+      {
+        contents: prompt,
+        config: {
+          tools: [{ googleSearch: {} }],
+        },
       },
-    });
+      { fastMode: true }
+    );
 
     // Extract verified grounding web citations returned by Google Search
     const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
@@ -913,10 +926,42 @@ STRICT RULES (CRITICAL):
       if (groundingSources.length >= 20) break;
     }
 
-    const rawText = response.text || '';
+    const rawText = (response.text || '').replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
     const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-    const allowedStoreIds = new Set(sanitizedStores.map((s) => s.id));
-    const allowedItemIds = new Set(sanitizedItems.map((it) => it.id));
+
+    const normalizeKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const resolveStoreId = (rawKey: string): string | null => {
+      const exact = sanitizedStores.find((s) => s.id === rawKey);
+      if (exact) return exact.id;
+      const norm = normalizeKey(rawKey);
+      if (!norm) return null;
+      const fuzzy = sanitizedStores.find(
+        (s) =>
+          normalizeKey(s.id) === norm ||
+          normalizeKey(s.shortName) === norm ||
+          normalizeKey(s.name) === norm ||
+          normalizeKey(s.name).includes(norm) ||
+          norm.includes(normalizeKey(s.shortName))
+      );
+      return fuzzy ? fuzzy.id : null;
+    };
+    const resolveItemId = (row: any): string | null => {
+      const candidateId = typeof row?.itemId === 'string' ? row.itemId.trim() : '';
+      const candidateName = typeof row?.name === 'string' ? row.name.trim() : '';
+      const exact = sanitizedItems.find((it) => it.id === candidateId);
+      if (exact) return exact.id;
+      const normId = normalizeKey(candidateId);
+      const normName = normalizeKey(candidateName);
+      const fuzzy = sanitizedItems.find((it) => {
+        const itNormId = normalizeKey(it.id);
+        const itNormName = normalizeKey(it.name);
+        return (
+          (normId && (itNormId === normId || itNormName === normId || itNormName.includes(normId))) ||
+          (normName && (itNormName === normName || itNormName.includes(normName) || normName.includes(itNormName)))
+        );
+      });
+      return fuzzy ? fuzzy.id : null;
+    };
 
     const fetchedAt = new Date().toISOString();
     let verifiedPriceCount = 0;
@@ -937,12 +982,16 @@ STRICT RULES (CRITICAL):
     if (jsonMatch) {
       try {
         const parsed = JSON.parse(jsonMatch[0]);
-        const rawResults = Array.isArray(parsed?.results) ? parsed.results : [];
+        const rawResults = Array.isArray(parsed?.results)
+          ? parsed.results
+          : Array.isArray(parsed)
+          ? parsed
+          : [];
 
         for (const row of rawResults) {
-          if (!row || typeof row.itemId !== 'string' || !allowedItemIds.has(row.itemId)) {
-            continue;
-          }
+          const matchedItemId = resolveItemId(row);
+          if (!matchedItemId) continue;
+
           const rawPrices =
             row.prices && typeof row.prices === 'object' && !Array.isArray(row.prices)
               ? row.prices
@@ -958,39 +1007,44 @@ STRICT RULES (CRITICAL):
             }
           > = {};
 
-          for (const [storeId, val] of Object.entries(rawPrices as Record<string, any>)) {
-            if (!allowedStoreIds.has(storeId) || !val || typeof val !== 'object') continue;
+          for (const [rawStoreKey, val] of Object.entries(rawPrices as Record<string, any>)) {
+            const storeId = resolveStoreId(rawStoreKey);
+            if (!storeId || val === null || val === undefined) continue;
+
+            const isObj = typeof val === 'object' && !Array.isArray(val);
+            const priceSource = isObj ? val.price : val;
             const rawNum =
-              typeof val.price === 'number'
-                ? val.price
-                : typeof val.price === 'string'
-                ? parseFloat(val.price.replace(/[^0-9.]/g, ''))
+              typeof priceSource === 'number'
+                ? priceSource
+                : typeof priceSource === 'string'
+                ? parseFloat(priceSource.replace(/[^0-9.]/g, ''))
                 : NaN;
             if (!Number.isFinite(rawNum) || rawNum < 0.05 || rawNum > 999.99) continue;
 
             const priceCents = Math.round(rawNum * 100);
             const cleanPrice = Number((priceCents / 100).toFixed(2));
 
+            const loyaltySource = isObj ? val.loyaltyPrice : null;
             const rawLoyalty =
-              typeof val.loyaltyPrice === 'number'
-                ? val.loyaltyPrice
-                : typeof val.loyaltyPrice === 'string'
-                ? parseFloat(val.loyaltyPrice.replace(/[^0-9.]/g, ''))
+              typeof loyaltySource === 'number'
+                ? loyaltySource
+                : typeof loyaltySource === 'string'
+                ? parseFloat(loyaltySource.replace(/[^0-9.]/g, ''))
                 : NaN;
             const cleanLoyalty =
               Number.isFinite(rawLoyalty) && rawLoyalty >= 0.05 && rawLoyalty <= cleanPrice
                 ? Number((Math.round(rawLoyalty * 100) / 100).toFixed(2))
                 : cleanPrice;
 
-            const safeUrl = sanitizeHttpUrl(val.sourceUrl);
+            const safeUrl = isObj ? sanitizeHttpUrl(val.sourceUrl) : undefined;
             const sourceLabel =
-              typeof val.sourceLabel === 'string' && val.sourceLabel.trim()
+              isObj && typeof val.sourceLabel === 'string' && val.sourceLabel.trim()
                 ? val.sourceLabel.trim().slice(0, 60)
                 : safeUrl
                 ? new URL(safeUrl).hostname.replace(/^www\./, '')
                 : 'Online Source';
             const promoLabel =
-              typeof val.promoLabel === 'string' && val.promoLabel.trim()
+              isObj && typeof val.promoLabel === 'string' && val.promoLabel.trim()
                 ? val.promoLabel.trim().slice(0, 60)
                 : 'Online Verified';
 
@@ -1010,7 +1064,7 @@ STRICT RULES (CRITICAL):
 
           if (Object.keys(cleanPrices).length > 0) {
             sanitizedResults.push({
-              itemId: row.itemId,
+              itemId: matchedItemId,
               prices: cleanPrices,
             });
           }

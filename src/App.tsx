@@ -1997,13 +1997,6 @@ export default function App() {
   const fetchOnlinePricesForItems = async (targetItems: GroceryCatalogItem[]) => {
     if (targetItems.length === 0) return;
 
-    if (!isDeviceOnline) {
-      setPriceStatusMessage(
-        'Device is offline. Switch to Offline Mode or reconnect to fetch live online store prices.'
-      );
-      return;
-    }
-
     const storePayload = activeStoreIds.map((id) => {
       const meta = getStoreMeta(id);
       return {
@@ -2013,46 +2006,25 @@ export default function App() {
       };
     });
 
-    // Batch in groups of 4 items so live search grounding stays fast, avoids timeouts, and populates rows progressively
-    const batchSize = 4;
-    const totalBatches = Math.ceil(targetItems.length / batchSize);
+    // Split into fast 2-item batches (each takes ~5-8s) and run up to 2 concurrently
+    // so verified prices populate progressively without ever hitting proxy timeouts.
+    const batchSize = 2;
+    const batches: GroceryCatalogItem[][] = [];
+    for (let i = 0; i < targetItems.length; i += batchSize) {
+      batches.push(targetItems.slice(i, i + batchSize));
+    }
+
+    const totalBatches = batches.length;
+    let completedBatches = 0;
     let totalVerifiedMatches = 0;
     const collectedSources: OnlineSourceCitation[] = [];
     const seenSourceUris = new Set<string>();
     let lastError: string | null = null;
     let latestFetchedAt = new Date().toISOString();
 
-    for (let i = 0; i < targetItems.length; i += batchSize) {
-      const batchIndex = Math.floor(i / batchSize) + 1;
-      const batch = targetItems.slice(i, i + batchSize);
-      if (totalBatches > 1) {
-        setPriceStatusMessage(
-          `Searching live online prices for ZIP ${currentRegion.zip} (batch ${batchIndex} of ${totalBatches})...`
-        );
-      }
-
-      const res = await fetchOnlinePricesViaRouter(
-        {
-          zipCode: currentRegion.zip,
-          city: currentRegion.city,
-          state: currentRegion.state,
-          stores: storePayload,
-          items: batch.map((it) => ({
-            id: it.id,
-            name: it.name,
-            unit: it.unit,
-          })),
-        },
-        getApiEndpoint('/api/fetch-online-prices')
-      );
-
-      if (!res.ok || !res.data) {
-        lastError = res.error || 'Could not reach online pricing sources.';
-        continue;
-      }
-
-      latestFetchedAt = res.data.fetchedAt || latestFetchedAt;
-      totalVerifiedMatches += res.data.verifiedPriceCount;
+    const applyBatchResponse = (data: NonNullable<Awaited<ReturnType<typeof fetchOnlinePricesViaRouter>>['data']>) => {
+      latestFetchedAt = data.fetchedAt || latestFetchedAt;
+      totalVerifiedMatches += data.verifiedPriceCount;
 
       const batchResultsMap = new Map<
         string,
@@ -2067,11 +2039,11 @@ export default function App() {
           }
         >
       >();
-      res.data.items.forEach((row) => {
+      data.items.forEach((row) => {
         batchResultsMap.set(row.itemId, row.prices);
       });
 
-      res.data.groundingSources.forEach((src) => {
+      data.groundingSources.forEach((src) => {
         if (!seenSourceUris.has(src.uri)) {
           seenSourceUris.add(src.uri);
           collectedSources.push(src);
@@ -2120,7 +2092,65 @@ export default function App() {
         );
         setCatalogItems((prev) => prev.map((catItem) => applyBatchToItem(catItem)));
       }
+    };
+
+    const runSingleBatch = async (batch: GroceryCatalogItem[]) => {
+      const payload = {
+        zipCode: currentRegion.zip,
+        city: currentRegion.city,
+        state: currentRegion.state,
+        stores: storePayload,
+        items: batch.map((it) => ({
+          id: it.id,
+          name: it.name,
+          unit: it.unit,
+        })),
+      };
+
+      let res = await fetchOnlinePricesViaRouter(
+        payload,
+        getApiEndpoint('/api/fetch-online-prices')
+      );
+
+      // Retry once automatically on transient timeout/network glitch
+      if (!res.ok) {
+        res = await fetchOnlinePricesViaRouter(
+          payload,
+          getApiEndpoint('/api/fetch-online-prices')
+        );
+      }
+
+      completedBatches += 1;
+
+      if (!res.ok || !res.data) {
+        lastError = res.error || 'Could not reach online pricing sources.';
+      } else {
+        applyBatchResponse(res.data);
+      }
+
+      if (totalBatches > 1 && completedBatches < totalBatches) {
+        setPriceStatusMessage(
+          `Fetching live online prices for ZIP ${currentRegion.zip}... (${completedBatches}/${totalBatches} batches · ${totalVerifiedMatches} verified price${totalVerifiedMatches === 1 ? '' : 's'} found)`
+        );
+      }
+    };
+
+    if (totalBatches > 1) {
+      setPriceStatusMessage(
+        `Searching live online prices for ZIP ${currentRegion.zip} (0/${totalBatches} batches)...`
+      );
     }
+
+    const maxConcurrent = 2;
+    let nextIdx = 0;
+    const workers = Array.from({ length: Math.min(maxConcurrent, totalBatches) }, async () => {
+      while (nextIdx < totalBatches) {
+        const currentIdx = nextIdx;
+        nextIdx += 1;
+        await runSingleBatch(batches[currentIdx]);
+      }
+    });
+    await Promise.all(workers);
 
     if (collectedSources.length > 0) {
       setOnlineSources((prev) => {
@@ -2992,9 +3022,9 @@ export default function App() {
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
-              disabled={isRefreshingPrices || (dataMode === 'online' && !isDeviceOnline)}
+              disabled={isRefreshingPrices}
               onClick={handleRefreshAllCartPrices}
-              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer ${
                 dataMode === 'online'
                   ? 'text-white bg-slate-900 hover:bg-slate-800 border-slate-900'
                   : 'text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-emerald-300'
@@ -3064,6 +3094,14 @@ export default function App() {
             </button>
           </div>
         </div>
+        {(isRefreshingPrices || fetchingItemId) && priceStatusMessage && (
+          <div className="bg-emerald-50 border-t border-emerald-200 px-3.5 sm:px-6 py-1.5">
+            <div className="max-w-[1360px] mx-auto flex items-center gap-2 text-xs font-medium text-emerald-900">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700 shrink-0" />
+              <span className="truncate">{priceStatusMessage}</span>
+            </div>
+          </div>
+        )}
       </header>
 
       {/* ZIP Code & Shopping Mode Control Strip */}
@@ -5382,8 +5420,7 @@ export default function App() {
                                     type="button"
                                     disabled={
                                       fetchingItemId === item.id ||
-                                      isRefreshingPrices ||
-                                      !isDeviceOnline
+                                      isRefreshingPrices
                                     }
                                     onClick={() => void handleFetchSingleItemOnline(item)}
                                     title={`Look up live online prices for ${item.name}`}
@@ -5974,8 +6011,7 @@ export default function App() {
                                       type="button"
                                       disabled={
                                         fetchingItemId === item.id ||
-                                        isRefreshingPrices ||
-                                        !isDeviceOnline
+                                        isRefreshingPrices
                                       }
                                       onClick={() => void handleFetchSingleItemOnline(item)}
                                       title={`Look up live online store prices for ${item.name}`}

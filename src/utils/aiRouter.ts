@@ -672,7 +672,7 @@ export async function fetchOnlinePricesViaRouter(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => {
     controller.abort();
-  }, 75000);
+  }, 45000);
 
   try {
     const response = await fetch(apiEndpoint, {
