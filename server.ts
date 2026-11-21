@@ -11,6 +11,7 @@ import {
   isGroundingChunkForStore,
   isVertexGroundingRedirectUrl,
 } from './src/utils/storeWebsites';
+import { fetchDirectOfficialStorePrice } from './src/utils/directStoreCatalogScraper';
 
 const app = express();
 const PORT = 3000;
@@ -1157,7 +1158,6 @@ app.post('/api/fetch-online-prices', async (req, res) => {
       return null;
     };
 
-    const ai = getAiClient();
     const fetchedAt = new Date().toISOString();
     const seenUrls = new Set<string>();
     const groundingSources: Array<{ title: string; uri: string }> = [];
@@ -1177,45 +1177,100 @@ app.post('/api/fetch-online-prices', async (req, res) => {
       >
     >();
 
-    // Build explicit per-store official-domain directives (including multi-domain chains like foodcity.com + mifoodcity.com)
-    const storeConfigs = sanitizedStores.map((store) => {
-      const websiteCfg = resolveStoreWebsiteConfig(store.id, store.name);
-      const siteClause = websiteCfg
-        ? websiteCfg.domains.map((d) => `site:${d}`).join(' OR ')
-        : store.name;
-      const domainLabel = websiteCfg ? websiteCfg.displayDomain : `${store.name} official website`;
-      return { store, websiteCfg, siteClause, domainLabel };
-    });
+    // Phase 1: Direct Official Store Website Catalog Extraction (Food City & Walmart)
+    // Queries foodcity.com and walmart.com directly with zero Gemini API quota dependency
+    await Promise.all(
+      sanitizedItems.map(async (item) => {
+        const directMatches = await Promise.all(
+          sanitizedStores.map(async (store) => {
+            try {
+              const match = await fetchDirectOfficialStorePrice(store, item);
+              return { store, match };
+            } catch {
+              return { store, match: null };
+            }
+          })
+        );
 
-    const storesBlock = storeConfigs
-      .map(
-        ({ store, siteClause, domainLabel }) =>
-          `- storeId: "${store.id}" -> ${store.name} | Official domain(s): ${domainLabel} | Search filter: (${siteClause})`
-      )
-      .join('\n');
+        for (const { store, match } of directMatches) {
+          if (!match) continue;
+          const existingForItem = sanitizedResultsMap.get(item.id) || {};
+          if (!existingForItem[store.id]) {
+            verifiedPriceCount += 1;
+          }
+          existingForItem[store.id] = {
+            price: match.price,
+            loyaltyPrice: match.loyaltyPrice,
+            promoLabel: match.promoLabel,
+            sourceLabel: match.sourceLabel,
+            sourceUrl: match.sourceUrl,
+          };
+          sanitizedResultsMap.set(item.id, existingForItem);
 
-    const resolveStore = (rawKey: string) => {
-      const exact = storeConfigs.find((s) => s.store.id === rawKey.trim());
-      if (exact) return exact;
-      const norm = normalizeKey(rawKey);
-      if (!norm) return null;
-      return (
-        storeConfigs.find((s) => {
-          const idNorm = normalizeKey(s.store.id);
-          const nameNorm = normalizeKey(s.store.name);
-          const shortNorm = normalizeKey(s.store.shortName);
+          if (match.sourceUrl && !seenUrls.has(match.sourceUrl) && groundingSources.length < 24) {
+            seenUrls.add(match.sourceUrl);
+            groundingSources.push({
+              title: match.matchedProductTitle
+                ? `${store.shortName}: ${match.matchedProductTitle}`.slice(0, 100)
+                : match.sourceLabel,
+              uri: match.sourceUrl,
+            });
+          }
+        }
+      })
+    );
+
+    // Phase 2: Optional Gemini Google Search Grounding for any stores not yet resolved by direct catalog scraping
+    const unresolvedStores = sanitizedStores.filter((store) =>
+      sanitizedItems.some((item) => {
+        const existing = sanitizedResultsMap.get(item.id);
+        return !existing || !existing[store.id];
+      })
+    );
+
+    if (unresolvedStores.length > 0 && process.env.GEMINI_API_KEY) {
+      try {
+        const ai = getAiClient();
+        const storeConfigs = unresolvedStores.map((store) => {
+          const websiteCfg = resolveStoreWebsiteConfig(store.id, store.name);
+          const siteClause = websiteCfg
+            ? websiteCfg.domains.map((d) => `site:${d}`).join(' OR ')
+            : store.name;
+          const domainLabel = websiteCfg
+            ? websiteCfg.displayDomain
+            : `${store.name} official website`;
+          return { store, websiteCfg, siteClause, domainLabel };
+        });
+
+        const storesBlock = storeConfigs
+          .map(
+            ({ store, siteClause, domainLabel }) =>
+              `- storeId: "${store.id}" -> ${store.name} | Official domain(s): ${domainLabel} | Search filter: (${siteClause})`
+          )
+          .join('\n');
+
+        const resolveStore = (rawKey: string) => {
+          const exact = storeConfigs.find((s) => s.store.id === rawKey.trim());
+          if (exact) return exact;
+          const norm = normalizeKey(rawKey);
+          if (!norm) return null;
           return (
-            idNorm === norm ||
-            nameNorm === norm ||
-            shortNorm === norm ||
-            nameNorm.includes(norm) ||
-            norm.includes(nameNorm)
+            storeConfigs.find((s) => {
+              const idNorm = normalizeKey(s.store.id);
+              const nameNorm = normalizeKey(s.store.name);
+              const shortNorm = normalizeKey(s.store.shortName);
+              return (
+                idNorm === norm ||
+                nameNorm === norm ||
+                shortNorm === norm ||
+                nameNorm.includes(norm) ||
+                norm.includes(nameNorm)
+              );
+            }) || null
           );
-        }) || null
-      );
-    };
+        };
 
-    const multiStorePrompt = `Use Google Search to find current USD retail catalog prices on EACH store's OWN official website for the grocery items below (shopper region: ${locationLabel}).
+        const multiStorePrompt = `Use Google Search to find current USD retail catalog prices on EACH store's OWN official website for the grocery items below (shopper region: ${locationLabel}).
 
 STORES & OFFICIAL WEBSITE FILTERS:
 ${storesBlock}
@@ -1224,256 +1279,191 @@ GROCERY ITEMS TO LOOK UP:
 ${itemListText}
 
 STRICT RULES:
-1. Run Google Search queries using each store's official site: filter above (for example: site:walmart.com "Whole Milk" 1 gallon price, or (site:foodcity.com OR site:mifoodcity.com) "Whole Milk" price). Do NOT put the ZIP code inside product page search queries because retailer catalog URLs do not contain ZIP codes.
+1. Run Google Search queries using each store's official site: filter above. Do NOT put the ZIP code inside product page search queries.
 2. ONLY report prices published on that specific store's official website or official weekly ad. NEVER use third-party delivery apps (Instacart, DoorDash, UberEats, Shipt, Grubhub, GoPuff, Postmates, Mercato) and NEVER copy one store's price onto another store.
 3. ONLY report real USD prices explicitly visible in Google Search results. Never invent, estimate, or guess prices. If a store hides prices behind "See Best Price" or login (such as Food Lion) or no explicit USD price appears in search results, omit that store entry.
-4. "price" is the regular USD retail price (number, e.g. 3.62). Set "loyaltyPrice" only if a lower member/sale price is explicitly published (otherwise null).
-5. Return ONLY valid raw JSON (no markdown fences or commentary):
+4. Return ONLY valid raw JSON (no markdown fences or commentary):
 {
   "results": [
     {
       "itemId": "exact-itemId-above",
       "prices": {
-        "walmart": {
-          "price": 3.62,
+        "food_lion": {
+          "price": 3.49,
           "loyaltyPrice": null,
           "promoLabel": "Official Site",
-          "sourceLabel": "walmart.com",
-          "sourceUrl": "https://www.walmart.com/ip/..."
+          "sourceLabel": "foodlion.com",
+          "sourceUrl": "https://shop.foodlion.com/..."
         }
       }
     }
   ]
 }`;
 
-    const response = await generateWithFallback(ai, 'gemini-4-hydrogen', {
-      contents: multiStorePrompt,
-      config: {
-        tools: [{ googleSearch: {} }],
-      },
-    });
-
-    const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-    const officialChunksByStore = new Map<string, Array<{ title: string; uri: string }>>();
-    for (const sc of storeConfigs) {
-      officialChunksByStore.set(sc.store.id, []);
-    }
-
-    for (const chunk of groundingChunks as any[]) {
-      const safeUri = sanitizeHttpUrl(chunk?.web?.uri);
-      if (!safeUri) continue;
-      const rawTitle =
-        typeof chunk?.web?.title === 'string' && chunk.web.title.trim()
-          ? chunk.web.title.trim().slice(0, 100)
-          : new URL(safeUri).hostname.replace(/^www\./, '');
-      if (isBlockedDeliveryTextOrUrl(rawTitle) || isBlockedDeliveryTextOrUrl(safeUri)) {
-        continue;
-      }
-
-      for (const sc of storeConfigs) {
-        if (isGroundingChunkForStore({ title: rawTitle, uri: safeUri }, sc.store.id, sc.store.name)) {
-          officialChunksByStore.get(sc.store.id)!.push({ title: rawTitle, uri: safeUri });
-          if (!seenUrls.has(safeUri) && groundingSources.length < 24) {
-            seenUrls.add(safeUri);
-            groundingSources.push({ title: rawTitle, uri: safeUri });
-          }
-        }
-      }
-    }
-
-    const rawText = (response.text || '')
-      .replace(/```json\s*/gi, '')
-      .replace(/```\s*/g, '')
-      .trim();
-
-    let parsed = extractJsonCandidate(rawText);
-
-    // If grounded search returned prose with dollar amounts instead of JSON, extract ONLY numbers already in rawText
-    if ((!parsed || typeof parsed !== 'object') && /\$\s*\d+(?:\.\d{1,2})?/.test(rawText)) {
-      try {
-        const extractResp = await generateWithFallback(
-          ai,
-          'gemini-4-hydrogen',
-          {
-            contents: `Extract ONLY explicit USD prices already written in the search notes below into JSON. Never invent or guess any price not explicitly written in the notes. Exclude any Instacart/DoorDash/UberEats/Shipt prices.
-
-STORES:
-${storesBlock}
-
-ITEMS:
-${itemListText}
-
-SEARCH NOTES:
-${rawText.slice(0, 8000)}`,
-            config: {
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  results: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        itemId: { type: Type.STRING },
-                        storeId: { type: Type.STRING },
-                        price: { type: Type.NUMBER },
-                        loyaltyPrice: { type: Type.NUMBER, nullable: true },
-                        promoLabel: { type: Type.STRING, nullable: true },
-                        sourceLabel: { type: Type.STRING, nullable: true },
-                        sourceUrl: { type: Type.STRING, nullable: true },
-                      },
-                      required: ['itemId', 'storeId', 'price'],
-                    },
-                  },
-                },
-                required: ['results'],
-              },
-            },
+        const response = await generateWithFallback(ai, 'gemini-4-hydrogen', {
+          contents: multiStorePrompt,
+          config: {
+            tools: [{ googleSearch: {} }],
           },
-          { fastMode: true }
-        );
-        parsed = extractJsonCandidate(extractResp.text || '');
+        });
+
+        const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+        const officialChunksByStore = new Map<string, Array<{ title: string; uri: string }>>();
+        for (const sc of storeConfigs) {
+          officialChunksByStore.set(sc.store.id, []);
+        }
+
+        for (const chunk of groundingChunks as any[]) {
+          const safeUri = sanitizeHttpUrl(chunk?.web?.uri);
+          if (!safeUri) continue;
+          const rawTitle =
+            typeof chunk?.web?.title === 'string' && chunk.web.title.trim()
+              ? chunk.web.title.trim().slice(0, 100)
+              : new URL(safeUri).hostname.replace(/^www\./, '');
+          if (isBlockedDeliveryTextOrUrl(rawTitle) || isBlockedDeliveryTextOrUrl(safeUri)) {
+            continue;
+          }
+
+          for (const sc of storeConfigs) {
+            if (
+              isGroundingChunkForStore({ title: rawTitle, uri: safeUri }, sc.store.id, sc.store.name)
+            ) {
+              officialChunksByStore.get(sc.store.id)!.push({ title: rawTitle, uri: safeUri });
+              if (!seenUrls.has(safeUri) && groundingSources.length < 24) {
+                seenUrls.add(safeUri);
+                groundingSources.push({ title: rawTitle, uri: safeUri });
+              }
+            }
+          }
+        }
+
+        const rawText = (response.text || '')
+          .replace(/```json\s*/gi, '')
+          .replace(/```\s*/g, '')
+          .trim();
+
+        const parsed = extractJsonCandidate(rawText);
+
+        const recordPriceForStore = (
+          matchedItem: (typeof sanitizedItems)[number],
+          sc: (typeof storeConfigs)[number],
+          val: any
+        ) => {
+          if (!val || typeof val !== 'object') return;
+          const existingForItem = sanitizedResultsMap.get(matchedItem.id) || {};
+          if (existingForItem[sc.store.id]) {
+            return; // Keep direct official catalog price if already verified
+          }
+
+          const priceSource =
+            val.price ?? val.regularPrice ?? val.currentPrice ?? val.unitPrice ?? val.usd;
+          const rawNum =
+            typeof priceSource === 'number'
+              ? priceSource
+              : typeof priceSource === 'string'
+              ? parseFloat(priceSource.replace(/[^0-9.]/g, ''))
+              : NaN;
+          if (!Number.isFinite(rawNum) || rawNum < 0.05 || rawNum > 999.99) return;
+
+          const candidateUrl = sanitizeHttpUrl(val.sourceUrl ?? val.url);
+          const isVertexRedirect = isVertexGroundingRedirectUrl(candidateUrl);
+          const cleanCandidateUrl = isVertexRedirect ? undefined : candidateUrl;
+          const candidateLabel =
+            typeof val.sourceLabel === 'string' ? val.sourceLabel.trim().slice(0, 60) : '';
+
+          if (
+            isBlockedDeliveryTextOrUrl(cleanCandidateUrl) ||
+            isBlockedDeliveryTextOrUrl(candidateLabel)
+          ) {
+            return;
+          }
+
+          const storeOfficialChunks = officialChunksByStore.get(sc.store.id) || [];
+          const hasOfficialGrounding = storeOfficialChunks.length > 0;
+          const urlMatchesOfficial = cleanCandidateUrl
+            ? isOfficialUrlForStore(cleanCandidateUrl, sc.store.id, sc.store.name)
+            : false;
+
+          if (sc.websiteCfg) {
+            if (cleanCandidateUrl && !urlMatchesOfficial) return;
+            if (!urlMatchesOfficial && !hasOfficialGrounding) return;
+          }
+
+          const priceCents = Math.round(rawNum * 100);
+          const cleanPrice = Number((priceCents / 100).toFixed(2));
+
+          const loyaltySource = val.loyaltyPrice ?? val.salePrice ?? val.memberPrice ?? null;
+          const rawLoyalty =
+            typeof loyaltySource === 'number'
+              ? loyaltySource
+              : typeof loyaltySource === 'string'
+              ? parseFloat(loyaltySource.replace(/[^0-9.]/g, ''))
+              : NaN;
+          const cleanLoyalty =
+            Number.isFinite(rawLoyalty) && rawLoyalty >= 0.05 && rawLoyalty <= cleanPrice
+              ? Number((Math.round(rawLoyalty * 100) / 100).toFixed(2))
+              : cleanPrice;
+
+          const finalUrl = urlMatchesOfficial
+            ? cleanCandidateUrl!
+            : buildStoreItemSearchUrl(sc.store.id, matchedItem.name, sc.store.name);
+
+          const sourceLabel = sc.websiteCfg
+            ? sc.websiteCfg.displayDomain
+            : candidateLabel || sc.store.shortName;
+
+          const promoLabel =
+            typeof val.promoLabel === 'string' &&
+            val.promoLabel.trim() &&
+            !isBlockedDeliveryTextOrUrl(val.promoLabel)
+              ? val.promoLabel.trim().slice(0, 60)
+              : 'Official Site';
+
+          verifiedPriceCount += 1;
+          existingForItem[sc.store.id] = {
+            price: cleanPrice,
+            loyaltyPrice: cleanLoyalty,
+            promoLabel,
+            sourceLabel,
+            sourceUrl: finalUrl,
+          };
+          sanitizedResultsMap.set(matchedItem.id, existingForItem);
+        };
+
+        if (parsed && typeof parsed === 'object') {
+          let rows: Array<{ row: any; fallbackKey?: string }> = [];
+          if (Array.isArray(parsed)) {
+            rows = parsed.map((row) => ({ row }));
+          } else if (Array.isArray(parsed.results)) {
+            rows = parsed.results.map((row: any) => ({ row }));
+          } else if (Array.isArray(parsed.items)) {
+            rows = parsed.items.map((row: any) => ({ row }));
+          } else {
+            rows = Object.entries(parsed).map(([key, val]) => ({
+              row: val && typeof val === 'object' ? val : { price: val },
+              fallbackKey: key,
+            }));
+          }
+
+          for (const { row, fallbackKey } of rows) {
+            if (!row || typeof row !== 'object') continue;
+            const matchedItem = resolveItem(row, fallbackKey);
+            if (!matchedItem) continue;
+
+            if (typeof row.storeId === 'string' && row.storeId.trim()) {
+              const sc = resolveStore(row.storeId);
+              if (sc) recordPriceForStore(matchedItem, sc, row);
+            }
+            if (row.prices && typeof row.prices === 'object' && !Array.isArray(row.prices)) {
+              for (const [storeKey, val] of Object.entries(row.prices)) {
+                const sc = resolveStore(storeKey);
+                if (sc) recordPriceForStore(matchedItem, sc, val);
+              }
+            }
+          }
+        }
       } catch {
-        // ignore prose extraction failure
-      }
-    }
-
-    const recordPriceForStore = (
-      matchedItem: (typeof sanitizedItems)[number],
-      sc: (typeof storeConfigs)[number],
-      val: any
-    ) => {
-      if (!val || typeof val !== 'object') return;
-
-      const priceSource =
-        val.price ?? val.regularPrice ?? val.currentPrice ?? val.unitPrice ?? val.usd;
-      const rawNum =
-        typeof priceSource === 'number'
-          ? priceSource
-          : typeof priceSource === 'string'
-          ? parseFloat(priceSource.replace(/[^0-9.]/g, ''))
-          : NaN;
-      if (!Number.isFinite(rawNum) || rawNum < 0.05 || rawNum > 999.99) return;
-
-      const candidateUrl = sanitizeHttpUrl(val.sourceUrl ?? val.url);
-      const isVertexRedirect = isVertexGroundingRedirectUrl(candidateUrl);
-      const cleanCandidateUrl = isVertexRedirect ? undefined : candidateUrl;
-      const candidateLabel =
-        typeof val.sourceLabel === 'string' ? val.sourceLabel.trim().slice(0, 60) : '';
-
-      // Strictly reject third-party delivery markup sources
-      if (
-        isBlockedDeliveryTextOrUrl(cleanCandidateUrl) ||
-        isBlockedDeliveryTextOrUrl(candidateLabel)
-      ) {
-        return;
-      }
-
-      const storeOfficialChunks = officialChunksByStore.get(sc.store.id) || [];
-      const hasOfficialGrounding = storeOfficialChunks.length > 0;
-      const urlMatchesOfficial = cleanCandidateUrl
-        ? isOfficialUrlForStore(cleanCandidateUrl, sc.store.id, sc.store.name)
-        : false;
-
-      if (sc.websiteCfg) {
-        if (cleanCandidateUrl && !urlMatchesOfficial) {
-          return;
-        }
-        if (!urlMatchesOfficial && !hasOfficialGrounding) {
-          return;
-        }
-      }
-
-      const priceCents = Math.round(rawNum * 100);
-      const cleanPrice = Number((priceCents / 100).toFixed(2));
-
-      const loyaltySource = val.loyaltyPrice ?? val.salePrice ?? val.memberPrice ?? null;
-      const rawLoyalty =
-        typeof loyaltySource === 'number'
-          ? loyaltySource
-          : typeof loyaltySource === 'string'
-          ? parseFloat(loyaltySource.replace(/[^0-9.]/g, ''))
-          : NaN;
-      const cleanLoyalty =
-        Number.isFinite(rawLoyalty) && rawLoyalty >= 0.05 && rawLoyalty <= cleanPrice
-          ? Number((Math.round(rawLoyalty * 100) / 100).toFixed(2))
-          : cleanPrice;
-
-      const finalUrl = urlMatchesOfficial
-        ? cleanCandidateUrl!
-        : buildStoreItemSearchUrl(sc.store.id, matchedItem.name, sc.store.name);
-
-      const sourceLabel = sc.websiteCfg
-        ? sc.websiteCfg.displayDomain
-        : candidateLabel || sc.store.shortName;
-
-      const promoLabel =
-        typeof val.promoLabel === 'string' &&
-        val.promoLabel.trim() &&
-        !isBlockedDeliveryTextOrUrl(val.promoLabel)
-          ? val.promoLabel.trim().slice(0, 60)
-          : 'Official Site';
-
-      const existingForItem = sanitizedResultsMap.get(matchedItem.id) || {};
-      if (!existingForItem[sc.store.id]) {
-        verifiedPriceCount += 1;
-      }
-      existingForItem[sc.store.id] = {
-        price: cleanPrice,
-        loyaltyPrice: cleanLoyalty,
-        promoLabel,
-        sourceLabel,
-        sourceUrl: finalUrl,
-      };
-      sanitizedResultsMap.set(matchedItem.id, existingForItem);
-
-      if (urlMatchesOfficial && cleanCandidateUrl && !seenUrls.has(cleanCandidateUrl) && groundingSources.length < 24) {
-        seenUrls.add(cleanCandidateUrl);
-        groundingSources.push({ title: sourceLabel, uri: cleanCandidateUrl });
-      }
-    };
-
-    if (parsed && typeof parsed === 'object') {
-      let rows: Array<{ row: any; fallbackKey?: string }> = [];
-      if (Array.isArray(parsed)) {
-        rows = parsed.map((row) => ({ row }));
-      } else if (Array.isArray(parsed.results)) {
-        rows = parsed.results.map((row: any) => ({ row }));
-      } else if (Array.isArray(parsed.items)) {
-        rows = parsed.items.map((row: any) => ({ row }));
-      } else {
-        rows = Object.entries(parsed).map(([key, val]) => ({
-          row: val && typeof val === 'object' ? val : { price: val },
-          fallbackKey: key,
-        }));
-      }
-
-      for (const { row, fallbackKey } of rows) {
-        if (!row || typeof row !== 'object') continue;
-        const matchedItem = resolveItem(row, fallbackKey);
-        if (!matchedItem) continue;
-
-        // Format A: flat row with storeId + price (e.g. from prose extractor)
-        if (typeof row.storeId === 'string' && row.storeId.trim()) {
-          const sc = resolveStore(row.storeId);
-          if (sc) recordPriceForStore(matchedItem, sc, row);
-        }
-
-        // Format B: nested prices map { prices: { walmart: { price: ... }, food_city: ... } }
-        if (row.prices && typeof row.prices === 'object' && !Array.isArray(row.prices)) {
-          for (const [storeKey, val] of Object.entries(row.prices)) {
-            const sc = resolveStore(storeKey);
-            if (sc) recordPriceForStore(matchedItem, sc, val);
-          }
-        } else if (!row.storeId) {
-          // Format C: store keys directly on the row object
-          for (const [storeKey, val] of Object.entries(row)) {
-            if (['itemId', 'id', 'name', 'itemName', 'item', 'unit'].includes(storeKey)) continue;
-            const sc = resolveStore(storeKey);
-            if (sc) recordPriceForStore(matchedItem, sc, val);
-          }
-        }
+        // Non-fatal: if Gemini Search Grounding hits rate limits (429), we still return the direct official store catalog prices
       }
     }
 

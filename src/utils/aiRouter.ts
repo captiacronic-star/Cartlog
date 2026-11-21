@@ -5,6 +5,7 @@ import {
   isBlockedDeliveryTextOrUrl,
   isOfficialUrlForStore,
 } from './storeWebsites';
+import { isStrictlyValidSearchSnippetPrice } from './directStoreCatalogScraper';
 
 export const SHELF_TAG_SYSTEM_PROMPT = `You are a strict optical shelf-tag and grocery package number extractor.
 Extract ONLY raw shelf tag and package numbers from the image into the exact JSON schema:
@@ -779,14 +780,18 @@ async function searchSingleStoreItemViaCorsWeb(
           ? titleLinkMatch[1].replace(/\s+/g, ' ').trim().slice(0, 75)
           : `${store.shortName} Official Site`;
 
-        // Reject third-party delivery apps (Instacart, DoorDash, etc.) and non-official store domains
+        // Reject third-party delivery apps, site-wide promo banners ("Save $4.99 w/ Our Brands"), and non-product URLs
         if (
-          isBlockedDeliveryTextOrUrl(safeUrl) ||
-          isBlockedDeliveryTextOrUrl(rawTitle)
+          !isStrictlyValidSearchSnippetPrice({
+            blockText: block,
+            titleText: rawTitle,
+            resolvedUrl: safeUrl || '',
+            itemName: item.name,
+            itemUnit: item.unit,
+            storeId: store.id,
+            storeName: store.name,
+          })
         ) {
-          continue;
-        }
-        if (websiteCfg && !isOfficialUrlForStore(safeUrl, store.id, store.name)) {
           continue;
         }
 
