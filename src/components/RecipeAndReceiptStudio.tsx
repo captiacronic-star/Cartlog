@@ -33,6 +33,12 @@ import {
   ExtractedRecipeIngredient,
   GroceryCategoryType,
 } from '../utils/aiRouter';
+import {
+  toCents,
+  fromCents,
+  calcLineTotalCents,
+  calcTaxCents,
+} from '../utils/unitNormalizer';
 
 export interface SavedRecipe {
   id: string;
@@ -104,7 +110,7 @@ interface RecipeAndReceiptStudioProps {
 }
 
 const STORAGE_KEY_RECIPES = 'cartscout_saved_recipes_v1';
-const STORAGE_KEY_RECEIPTS = 'cartscout_scanned_receipts_v1';
+const STORAGE_KEY_RECEIPTS = 'cartscout_user_receipts_v2';
 
 const DEFAULT_SAVED_RECIPES: SavedRecipe[] = [
   {
@@ -225,102 +231,7 @@ const DEFAULT_SAVED_RECIPES: SavedRecipe[] = [
   },
 ];
 
-const DEFAULT_SAVED_RECEIPTS: SavedReceiptRecord[] = [
-  {
-    id: 'receipt-wm-sample-1',
-    storeId: 'walmart',
-    storeLabel: 'Walmart Supercenter',
-    receiptDate: '2026-11-11',
-    subtotal: 17.86,
-    tax: 0.18,
-    total: 18.04,
-    items: [
-      {
-        id: 'ri-1',
-        name: 'Whole Milk (Vitamin D)',
-        pricePaid: 3.12,
-        previousPrice: 3.24,
-        quantity: 1,
-        unit: '1 Gallon',
-        category: 'Dairy & Eggs',
-      },
-      {
-        id: 'ri-2',
-        name: 'Grade A Large White Eggs',
-        pricePaid: 2.98,
-        previousPrice: 2.86,
-        quantity: 1,
-        unit: '12 ct Carton',
-        category: 'Dairy & Eggs',
-      },
-      {
-        id: 'ri-3',
-        name: '80/20 Ground Chuck Beef',
-        pricePaid: 5.46,
-        previousPrice: 5.64,
-        quantity: 1,
-        unit: '1 lb Chub',
-        category: 'Meat & Seafood',
-      },
-      {
-        id: 'ri-4',
-        name: 'Enriched Spaghetti Pasta',
-        pricePaid: 1.18,
-        previousPrice: 1.18,
-        quantity: 2,
-        unit: '16 oz Box',
-        category: 'Pantry',
-      },
-      {
-        id: 'ri-5',
-        name: 'Fresh Red Strawberries',
-        pricePaid: 2.68,
-        previousPrice: 2.88,
-        quantity: 1,
-        unit: '1 lb Clamshell',
-        category: 'Produce',
-      },
-    ],
-  },
-  {
-    id: 'receipt-fc-sample-2',
-    storeId: 'food_city',
-    storeLabel: 'Food City',
-    receiptDate: '2026-11-08',
-    subtotal: 15.46,
-    tax: 0.15,
-    total: 15.61,
-    items: [
-      {
-        id: 'ri-6',
-        name: 'Boneless Skinless Chicken Breast',
-        pricePaid: 8.99,
-        previousPrice: 9.49,
-        quantity: 1,
-        unit: '2.5 lb Pack',
-        category: 'Meat & Seafood',
-      },
-      {
-        id: 'ri-7',
-        name: 'Honey Wheat Sandwich Bread',
-        pricePaid: 2.99,
-        previousPrice: 3.19,
-        quantity: 1,
-        unit: '20 oz Loaf',
-        category: 'Bakery',
-      },
-      {
-        id: 'ri-8',
-        name: 'Shredded Sharp Cheddar Cheese',
-        pricePaid: 2.49,
-        previousPrice: 2.69,
-        quantity: 1,
-        unit: '8 oz Bag',
-        category: 'Dairy & Eggs',
-      },
-    ],
-  },
-];
+const DEFAULT_SAVED_RECEIPTS: SavedReceiptRecord[] = [];
 
 export default function RecipeAndReceiptStudio({
   apiBaseResolver,
@@ -647,15 +558,24 @@ export default function RecipeAndReceiptStudio({
         }
       );
 
-      const sub =
-        result.data.subtotal ??
-        Number(
-          trackedItems
-            .reduce((s, i) => s + i.pricePaid * i.quantity, 0)
-            .toFixed(2)
-        );
-      const tax = result.data.tax ?? Number((sub * 0.01).toFixed(2));
-      const total = result.data.total ?? Number((sub + tax).toFixed(2));
+      const subCents =
+        result.data.subtotal !== null && result.data.subtotal !== undefined
+          ? toCents(result.data.subtotal)
+          : trackedItems.reduce(
+              (s, i) => s + calcLineTotalCents(i.pricePaid, i.quantity),
+              0
+            );
+      const taxCents =
+        result.data.tax !== null && result.data.tax !== undefined
+          ? toCents(result.data.tax)
+          : calcTaxCents(subCents, 0.01);
+      const totalCents =
+        result.data.total !== null && result.data.total !== undefined
+          ? toCents(result.data.total)
+          : subCents + taxCents;
+      const sub = fromCents(subCents);
+      const tax = fromCents(taxCents);
+      const total = fromCents(totalCents);
 
       const newReceipt: SavedReceiptRecord = {
         id: `receipt-${Date.now()}`,
@@ -774,26 +694,30 @@ export default function RecipeAndReceiptStudio({
         const updated = [...prev];
         const target = updated[existingTodayIdx];
         const nextItems = [newItem, ...target.items];
-        const nextSub = Number(
-          nextItems.reduce((s, i) => s + i.pricePaid * i.quantity, 0).toFixed(2)
+        const nextSubCents = nextItems.reduce(
+          (s, i) => s + calcLineTotalCents(i.pricePaid, i.quantity),
+          0
         );
+        const taxCents = toCents(target.tax);
         updated[existingTodayIdx] = {
           ...target,
-          subtotal: nextSub,
-          total: Number((nextSub + target.tax).toFixed(2)),
+          subtotal: fromCents(nextSubCents),
+          total: fromCents(nextSubCents + taxCents),
           items: nextItems,
         };
         return updated;
       }
 
+      const priceCents = toCents(cleanPrice);
+      const taxCents = calcTaxCents(priceCents, 0.01);
       const freshReceipt: SavedReceiptRecord = {
         id: `receipt-manual-${Date.now()}`,
         storeId: receiptTargetStore,
         storeLabel: storeMeta.name,
         receiptDate: today,
-        subtotal: cleanPrice,
-        tax: Number((cleanPrice * 0.01).toFixed(2)),
-        total: Number((cleanPrice * 1.01).toFixed(2)),
+        subtotal: fromCents(priceCents),
+        tax: fromCents(taxCents),
+        total: fromCents(priceCents + taxCents),
         items: [newItem],
       };
       return [freshReceipt, ...prev];
@@ -1200,22 +1124,31 @@ export default function RecipeAndReceiptStudio({
           {/* Saved Recipe Cards Grid */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {recipes.map((recipe) => {
-              // Compute total cost of this recipe at each active store
+              // Compute total cost of this recipe at each active store strictly in integer cents
               const storeTotals = activeStoreIds.map((sId) => {
-                const total = recipe.ingredients.reduce((sum, ing) => {
+                let totalCents = 0;
+                let pricedCount = 0;
+                recipe.ingredients.forEach((ing) => {
                   const catItem = resolveIngredientCatalogItem(ing);
                   const unitPrice = getEffectiveUnitPrice(catItem, sId);
-                  return sum + unitPrice * ing.quantity;
-                }, 0);
+                  if (toCents(unitPrice) > 0) {
+                    totalCents += calcLineTotalCents(unitPrice, ing.quantity);
+                    pricedCount += 1;
+                  }
+                });
                 return {
                   storeId: sId,
                   shortName: getStoreMeta(sId).shortName,
-                  total: Number(total.toFixed(2)),
+                  total: fromCents(totalCents),
+                  pricedCount,
                 };
               });
 
-              const sortedStores = [...storeTotals].sort((a, b) => a.total - b.total);
-              const cheapestStore = sortedStores[0];
+              const pricedStores = storeTotals.filter((s) => s.pricedCount > 0);
+              const sortedStores = [...pricedStores].sort(
+                (a, b) => toCents(a.total) - toCents(b.total)
+              );
+              const cheapestStore = sortedStores[0] || null;
 
               return (
                 <div
@@ -1264,11 +1197,15 @@ export default function RecipeAndReceiptStudio({
                     {/* Store Cost Comparison Strip for this Recipe */}
                     <div className="p-3 bg-slate-50 rounded-lg border border-slate-200/80 space-y-1.5">
                       <div className="flex items-center justify-between text-[11px] text-slate-500">
-                        <span>Estimated Recipe Basket Across Selected Stores:</span>
-                        {cheapestStore && (
+                        <span>Verified Recipe Basket Across Selected Stores:</span>
+                        {cheapestStore ? (
                           <span className="font-semibold text-emerald-800">
-                            Cheapest at {cheapestStore.shortName} ($
+                            Lowest Verified at {cheapestStore.shortName} ($
                             {cheapestStore.total.toFixed(2)})
+                          </span>
+                        ) : (
+                          <span className="font-semibold text-amber-700">
+                            No Prices Set Yet ($0.00)
                           </span>
                         )}
                       </div>
@@ -1279,13 +1216,17 @@ export default function RecipeAndReceiptStudio({
                             className={`px-2.5 py-1 rounded border ${
                               cheapestStore && st.storeId === cheapestStore.storeId
                                 ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-bold'
-                                : 'bg-white border-slate-200 text-slate-700'
+                                : st.pricedCount > 0
+                                ? 'bg-white border-slate-200 text-slate-700'
+                                : 'bg-amber-50/40 border-dashed border-amber-300 text-slate-500'
                             }`}
                           >
                             <span className="font-sans text-[11px] text-slate-500 mr-1.5">
                               {st.shortName}:
                             </span>
-                            <span>${st.total.toFixed(2)}</span>
+                            <span>
+                              {st.pricedCount > 0 ? `$${st.total.toFixed(2)}` : 'No Price Set ($0.00)'}
+                            </span>
                           </div>
                         ))}
                       </div>
@@ -1297,7 +1238,11 @@ export default function RecipeAndReceiptStudio({
                         const matchedItem = resolveIngredientCatalogItem(ing);
                         const bestUnitPrice = cheapestStore
                           ? getEffectiveUnitPrice(matchedItem, cheapestStore.storeId)
-                          : 2.99;
+                          : 0;
+                        const hasVerifiedUnit = toCents(bestUnitPrice) > 0;
+                        const ingLineTotal = fromCents(
+                          calcLineTotalCents(bestUnitPrice, ing.quantity)
+                        );
 
                         return (
                           <div
@@ -1315,7 +1260,9 @@ export default function RecipeAndReceiptStudio({
                                 <span>{ing.category}</span>
                                 <span aria-hidden="true">·</span>
                                 <span className="font-mono">
-                                  ~${(bestUnitPrice * ing.quantity).toFixed(2)}
+                                  {hasVerifiedUnit
+                                    ? `$${ingLineTotal.toFixed(2)}`
+                                    : 'No Price Set ($0.00)'}
                                 </span>
                                 {ing.notes && (
                                   <>
@@ -1726,13 +1673,15 @@ export default function RecipeAndReceiptStudio({
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
                   {flattenedPriceLedger.map(({ receiptId, storeId, storeShortName, receiptDate, item }) => {
-                    const diff =
-                      item.previousPrice !== null
-                        ? Number((item.pricePaid - item.previousPrice).toFixed(2))
-                        : 0;
+                    const paidCents = toCents(item.pricePaid);
+                    const prevCents =
+                      item.previousPrice !== null ? toCents(item.previousPrice) : 0;
+                    const hasPrev = prevCents > 0;
+                    const diffCents = hasPrev ? paidCents - prevCents : 0;
+                    const absDiff = fromCents(Math.abs(diffCents));
                     const pct =
-                      item.previousPrice && item.previousPrice > 0
-                        ? Number(((diff / item.previousPrice) * 100).toFixed(1))
+                      hasPrev
+                        ? Number(((diffCents / prevCents) * 100).toFixed(1))
                         : 0;
 
                     return (
@@ -1750,31 +1699,29 @@ export default function RecipeAndReceiptStudio({
                           </div>
                         </td>
                         <td className="py-3 px-3 text-right font-mono font-bold text-slate-900">
-                          ${item.pricePaid.toFixed(2)}
+                          ${fromCents(paidCents).toFixed(2)}
                         </td>
                         <td className="py-3 px-3 text-right font-mono text-slate-500">
-                          {item.previousPrice !== null
-                            ? `$${item.previousPrice.toFixed(2)}`
-                            : '—'}
+                          {hasPrev ? `$${fromCents(prevCents).toFixed(2)}` : '—'}
                         </td>
                         <td className="py-3 px-3 text-right font-mono">
-                          {item.previousPrice === null || Math.abs(diff) < 0.01 ? (
+                          {!hasPrev || diffCents === 0 ? (
                             <span className="inline-flex items-center gap-1 text-slate-500">
                               <Minus className="w-3 h-3" />
                               <span>No Change</span>
                             </span>
-                          ) : diff < 0 ? (
+                          ) : diffCents < 0 ? (
                             <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
                               <TrendingDown className="w-3.5 h-3.5" />
                               <span>
-                                -${Math.abs(diff).toFixed(2)} ({pct}%)
+                                -${absDiff.toFixed(2)} ({pct}%)
                               </span>
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 text-amber-700 font-semibold">
                               <TrendingUp className="w-3.5 h-3.5" />
                               <span>
-                                +${diff.toFixed(2)} (+{pct}%)
+                                +${absDiff.toFixed(2)} (+{pct}%)
                               </span>
                             </span>
                           )}

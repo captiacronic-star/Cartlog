@@ -57,8 +57,13 @@ export default function ImageStudioModal({
         throw new Error(data.error || 'Failed to generate image.');
       }
 
+      const imageUrl = typeof data.imageUrl === 'string' ? data.imageUrl : '';
+      if (!/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(imageUrl)) {
+        throw new Error('Received an invalid image response from the visual studio service.');
+      }
+
       setGeneratedImage({
-        url: data.imageUrl,
+        url: imageUrl,
         size: data.imageSize || imageSize,
         prompt: prompt.trim(),
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),

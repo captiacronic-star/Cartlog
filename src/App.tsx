@@ -54,6 +54,10 @@ import {
   compareTwoNormalizedUnits,
   parseCatalogUnitString,
   formatStructuredUnitString,
+  toCents,
+  fromCents,
+  calcLineTotalCents,
+  calcTaxCents,
 } from './utils/unitNormalizer';
 import {
   compressImageToGrayscaleBase64,
@@ -111,29 +115,55 @@ type ListSortOption =
   | 'biggest_savings'
   | 'normalized_unit_rate';
 
-const STORAGE_KEY_CART = 'cartscout_user_grocery_list_v2';
-const STORAGE_KEY_CART_LEGACY = 'cartscout_user_grocery_list_v1';
+const STORAGE_KEY_CART = 'cartscout_user_verified_cart_v3';
+const STORAGE_KEY_CATALOG = 'cartscout_user_verified_catalog_v3';
 const STORAGE_KEY_ZIP = 'cartscout_user_zip_v1';
 const STORAGE_KEY_CUSTOM_STORES = 'cartscout_custom_stores_v1';
 const STORAGE_KEY_SELECTED_STORES = 'cartscout_selected_stores_v1';
 const STORAGE_KEY_MAX_BUDGET = 'cartscout_max_budget_v1';
 
-// Helper to match a typed grocery line (e.g. "2x Milk" or "3 Bananas") to the local catalog if available
-function parseSingleRawLine(rawLine: string): { qty: number; cleanName: string } {
-  const trimmed = rawLine.replace(/^[-*•]\s*/, '').trim();
+// Helper to parse a typed grocery line (e.g. "2x Milk $3.49", "3 Bananas", or "Eggs x2 @ 2.99")
+function parseSingleRawLine(rawLine: string): {
+  qty: number;
+  cleanName: string;
+  explicitPriceCents: number | null;
+} {
+  let working = rawLine.replace(/^[-*•]\s*/, '').trim();
+  let explicitPriceCents: number | null = null;
+
+  // Check for explicit user-entered price like "@ $3.49" or "$3.49" at the end of the line
+  const priceMatch = working.match(/(?:@|\s)\$?\s*(\d+\.\d{1,2})\s*$/);
+  if (priceMatch) {
+    const parsedPrice = parseFloat(priceMatch[1]);
+    if (Number.isFinite(parsedPrice) && parsedPrice > 0) {
+      explicitPriceCents = toCents(parsedPrice);
+      working = working.slice(0, priceMatch.index).trim();
+    }
+  }
+
   // Match leading quantity like "2x ", "2 ", "3 lbs "
-  const leadingMatch = trimmed.match(/^(\d+)\s*(?:x|ct|pk|packs?|loaves|gal|gallons?|lbs?|oz)?\s+(.+)$/i);
+  const leadingMatch = working.match(
+    /^(\d+)\s*(?:x|ct|pk|packs?|loaves|gal|gallons?|lbs?|oz)?\s+(.+)$/i
+  );
   if (leadingMatch) {
     const parsedQty = Math.max(1, parseInt(leadingMatch[1], 10) || 1);
-    return { qty: parsedQty, cleanName: leadingMatch[2].trim() };
+    return {
+      qty: parsedQty,
+      cleanName: leadingMatch[2].trim(),
+      explicitPriceCents,
+    };
   }
   // Match trailing quantity like "Milk x2" or "Eggs (2)"
-  const trailingMatch = trimmed.match(/^(.+?)\s*(?:x|\()\s*(\d+)\)?$/i);
+  const trailingMatch = working.match(/^(.+?)\s*(?:x|\()\s*(\d+)\)?$/i);
   if (trailingMatch) {
     const parsedQty = Math.max(1, parseInt(trailingMatch[2], 10) || 1);
-    return { qty: parsedQty, cleanName: trailingMatch[1].trim() };
+    return {
+      qty: parsedQty,
+      cleanName: trailingMatch[1].trim(),
+      explicitPriceCents,
+    };
   }
-  return { qty: 1, cleanName: trimmed };
+  return { qty: 1, cleanName: working, explicitPriceCents };
 }
 
 function buildFallbackItem(
@@ -388,8 +418,30 @@ export default function App() {
     setActiveSection('recipes_receipts');
   };
 
-  // Catalog State & Selected Items Price History Sparkline State
-  const [catalogItems, setCatalogItems] = useState<GroceryCatalogItem[]>(GROCERY_CATALOG);
+  // Catalog State persisted in localStorage so user-entered prices remain 100% bound
+  const [catalogItems, setCatalogItems] = useState<GroceryCatalogItem[]>(() => {
+    try {
+      const savedCat = localStorage.getItem(STORAGE_KEY_CATALOG);
+      if (savedCat) {
+        const parsed = JSON.parse(savedCat);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return GROCERY_CATALOG;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_CATALOG, JSON.stringify(catalogItems));
+    } catch {
+      // ignore storage errors
+    }
+  }, [catalogItems]);
+
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedCatalogTrendIds, setSelectedCatalogTrendIds] = useState<string[]>([
@@ -497,55 +549,34 @@ export default function App() {
     unit: '',
     category: 'Pantry',
     qty: 1,
-    pricesByStore: {
-      food_city: '0.00',
-      food_lion: '0.00',
-      walmart: '0.00',
-    },
+    pricesByStore: {},
   });
 
-  // Initial Shopping Cart populated from localStorage or default staples (auto-migrates legacy v1 prices to verified 2025/2026 prices)
+  // 2-Tap Inline "Quick Edit Price" Cell State (itemId + storeId + raw decimal input)
+  const [quickEditCell, setQuickEditCell] = useState<{
+    itemId: string;
+    storeId: StoreId;
+    value: string;
+  } | null>(null);
+
+  // Initial Shopping Cart populated strictly from user's verified v3 localStorage or unpriced starter list
   const [cart, setCart] = useState<CartEntry[]>(() => {
     try {
-      const savedV2 = localStorage.getItem(STORAGE_KEY_CART);
-      if (savedV2) {
-        const parsed = JSON.parse(savedV2);
+      // Purge legacy v1/v2 keys that contained hardcoded mock prices
+      localStorage.removeItem('cartscout_user_grocery_list_v1');
+      localStorage.removeItem('cartscout_user_grocery_list_v2');
+      const savedV3 = localStorage.getItem(STORAGE_KEY_CART);
+      if (savedV3) {
+        const parsed = JSON.parse(savedV3);
         if (Array.isArray(parsed) && parsed.length > 0) {
           return parsed;
-        }
-      }
-      const savedV1 = localStorage.getItem(STORAGE_KEY_CART_LEGACY);
-      if (savedV1) {
-        const parsedV1 = JSON.parse(savedV1);
-        if (Array.isArray(parsedV1) && parsedV1.length > 0) {
-          const migrated: CartEntry[] = parsedV1.map((entry: CartEntry) => {
-            const catalogMatch = GROCERY_CATALOG.find(
-              (c) =>
-                c.id === entry.item?.id ||
-                c.name.toLowerCase() === (entry.item?.name || '').toLowerCase()
-            );
-            if (catalogMatch) {
-              return { ...entry, item: catalogMatch };
-            }
-            const refreshedItem = estimateRealisticItemPrices(
-              entry.item?.name || 'Grocery Item',
-              entry.item?.unit || '1 Unit',
-              entry.item?.category || 'Pantry'
-            );
-            return {
-              ...entry,
-              item: { ...refreshedItem, id: entry.item?.id || refreshedItem.id },
-            };
-          });
-          localStorage.removeItem(STORAGE_KEY_CART_LEGACY);
-          return migrated;
         }
       }
     } catch {
       // ignore storage errors
     }
     return GROCERY_CATALOG.filter((item) => item.essentialDefault).map((item) => ({
-      item,
+      item: { ...item, prices: {} },
       qty: item.defaultQty || 1,
       pinnedStore: 'auto',
       checked: false,
@@ -755,107 +786,199 @@ export default function App() {
     };
   };
 
-  // Helper to resolve store pricing entry for any built-in or added custom store
+  // Strict zero-guess store pricing resolver: returns ONLY verified user-entered or scanned prices.
+  // If an item does not have a verified price entered for a store yet, returns 0 ($0.00 / "No Price Set").
   const getStorePricingEntry = (
     item: GroceryCatalogItem,
     storeId: StoreId
   ): StorePricingEntry => {
-    if (item.prices[storeId]) {
-      return item.prices[storeId];
-    }
-    const meta = getStoreMeta(storeId);
-    const factor = meta.priceFactor ?? 1.0;
-    const refWalmart =
-      item.prices.walmart ||
-      item.prices.food_lion ||
-      item.prices.food_city ||
-      Object.values(item.prices)[0] || {
-        basePrice: 3.49,
-        loyaltyPrice: 3.29,
-        storeBrandName: item.name,
-        storeBrandPrice: 2.79,
-        inStock: true,
-      };
+    const entry = item.prices?.[storeId];
+    if (entry) {
+      const baseCents = toCents(entry.basePrice);
+      const loyaltyCents = toCents(entry.loyaltyPrice);
+      const sbCents = toCents(entry.storeBrandPrice);
+      const primaryCents =
+        loyaltyCents > 0 ? loyaltyCents : baseCents > 0 ? baseCents : sbCents;
 
-    const loyaltyPrice = Number(Math.max(0.25, refWalmart.loyaltyPrice * factor).toFixed(2));
-    const basePrice =
-      factor <= 0.99
-        ? loyaltyPrice
-        : Number(Math.max(loyaltyPrice, refWalmart.basePrice * factor * 1.05).toFixed(2));
-    const storeBrandPrice = Number(
-      Math.max(0.25, refWalmart.storeBrandPrice * factor).toFixed(2)
-    );
+      if (primaryCents > 0) {
+        return {
+          basePrice: fromCents(baseCents > 0 ? baseCents : primaryCents),
+          loyaltyPrice: fromCents(loyaltyCents > 0 ? loyaltyCents : primaryCents),
+          storeBrandName: entry.storeBrandName || item.name,
+          storeBrandPrice: fromCents(sbCents > 0 ? sbCents : primaryCents),
+          promoLabel: entry.promoLabel || 'Verified Price',
+          inStock: entry.inStock ?? true,
+        };
+      }
+    }
 
     return {
-      basePrice,
-      loyaltyPrice,
-      storeBrandName: `${meta.storeBrandPrefix || meta.shortName} ${item.name}`,
-      storeBrandPrice,
-      promoLabel: meta.loyaltyName,
+      basePrice: 0,
+      loyaltyPrice: 0,
+      storeBrandName: item.name,
+      storeBrandPrice: 0,
+      promoLabel: 'No Price Set',
       inStock: true,
     };
   };
 
-  // Helper to compute exact unit price of an item at a given store in the current ZIP code
+  // Returns exact verified unit price in dollars (or 0 when No Price Set)
   const getEffectiveUnitPrice = (item: GroceryCatalogItem, storeId: StoreId): number => {
     const storePricing = getStorePricingEntry(item, storeId);
-    let raw = storePricing.basePrice;
-    if (useStoreBrands) {
-      raw = storePricing.storeBrandPrice;
-    } else if (useLoyaltyCards) {
-      raw = storePricing.loyaltyPrice;
+    let rawCents = toCents(storePricing.basePrice);
+    if (useStoreBrands && toCents(storePricing.storeBrandPrice) > 0) {
+      rawCents = toCents(storePricing.storeBrandPrice);
+    } else if (useLoyaltyCards && toCents(storePricing.loyaltyPrice) > 0) {
+      rawCents = toCents(storePricing.loyaltyPrice);
     }
-    return Number(raw.toFixed(2));
+    return fromCents(rawCents);
   };
 
-  // Comprehensive Price Calculation across all currently selected stores (activeStoreIds)
+  // Inline 2-tap Quick Edit Price handler: binds exact user decimal input to localStorage immediately
+  const saveQuickCellPrice = (
+    itemId: string,
+    storeId: StoreId,
+    rawValue: string
+  ) => {
+    const cleaned = rawValue.replace(/[^0-9.]/g, '').trim();
+    const parsed = parseFloat(cleaned);
+    const cents = Number.isFinite(parsed) && parsed > 0 ? toCents(parsed) : 0;
+    const exactPrice = fromCents(cents);
+    const meta = getStoreMeta(storeId);
+
+    setCart((prev) =>
+      prev.map((entry) => {
+        if (entry.item.id !== itemId) return entry;
+        const nextPrices = { ...entry.item.prices };
+        if (cents > 0) {
+          nextPrices[storeId] = {
+            basePrice: exactPrice,
+            loyaltyPrice: exactPrice,
+            storeBrandName: `${meta.storeBrandPrefix || meta.shortName} ${entry.item.name}`,
+            storeBrandPrice: exactPrice,
+            promoLabel: 'User Verified',
+            inStock: true,
+          };
+        } else {
+          delete nextPrices[storeId];
+        }
+        return {
+          ...entry,
+          item: {
+            ...entry.item,
+            prices: nextPrices,
+          },
+        };
+      })
+    );
+
+    setCatalogItems((prev) =>
+      prev.map((catItem) => {
+        if (catItem.id !== itemId) return catItem;
+        const nextPrices = { ...catItem.prices };
+        if (cents > 0) {
+          nextPrices[storeId] = {
+            basePrice: exactPrice,
+            loyaltyPrice: exactPrice,
+            storeBrandName: `${meta.storeBrandPrefix || meta.shortName} ${catItem.name}`,
+            storeBrandPrice: exactPrice,
+            promoLabel: 'User Verified',
+            inStock: true,
+          };
+        } else {
+          delete nextPrices[storeId];
+        }
+        return {
+          ...catItem,
+          prices: nextPrices,
+        };
+      })
+    );
+
+    setQuickEditCell(null);
+    setPriceStatusMessage(
+      cents > 0
+        ? `Saved verified price $${exactPrice.toFixed(2)} at ${meta.shortName}.`
+        : `Cleared price to No Price Set ($0.00) at ${meta.shortName}.`
+    );
+  };
+
+  // Comprehensive Cent-Exact Price Calculation across all currently selected stores (activeStoreIds)
+  // Sums ONLY verified prices entered by the user; excludes "No Price Set" ($0.00) items until entered.
   const pricingAnalysis = useMemo(() => {
     const storeIds: StoreId[] = activeStoreIds;
 
-    // 1. Single-Store ("Best Overall") Totals
+    // 1. Single-Store ("Best Overall") Totals calculated strictly in integer cents
     const singleStoreTotals = storeIds.map((storeId) => {
       const branch = getStoreBranch(storeId, currentRegion);
       const meta = getStoreMeta(storeId);
-      let subtotal = 0;
-      let regularSubtotal = 0;
+      let subtotalCents = 0;
+      let regularSubtotalCents = 0;
+      let pricedItemCount = 0;
+      let unpricedItemCount = 0;
 
       cart.forEach(({ item, qty }) => {
         const effectiveUnit = getEffectiveUnitPrice(item, storeId);
-        const pricingEntry = getStorePricingEntry(item, storeId);
-        const regularUnit = Number(pricingEntry.basePrice.toFixed(2));
-        subtotal += effectiveUnit * qty;
-        regularSubtotal += regularUnit * qty;
+        const unitCents = toCents(effectiveUnit);
+        if (unitCents > 0) {
+          const pricingEntry = getStorePricingEntry(item, storeId);
+          const regUnit =
+            toCents(pricingEntry.basePrice) > 0
+              ? pricingEntry.basePrice
+              : effectiveUnit;
+          subtotalCents += calcLineTotalCents(effectiveUnit, qty);
+          regularSubtotalCents += calcLineTotalCents(regUnit, qty);
+          pricedItemCount += 1;
+        } else {
+          unpricedItemCount += 1;
+        }
       });
 
-      const tax = subtotal * branch.taxRate;
-      const gasCost = includeGasEstimate
-        ? ((branch.distanceMiles * 2) / 25) * currentRegion.gasPricePerGallon
-        : 0;
-      const grandTotal = subtotal + tax + gasCost;
+      const taxCents = calcTaxCents(subtotalCents, branch.taxRate);
+      const gasCents =
+        includeGasEstimate && pricedItemCount > 0
+          ? toCents(((branch.distanceMiles * 2) / 25) * currentRegion.gasPricePerGallon)
+          : 0;
+      const grandTotalCents = subtotalCents + taxCents + gasCents;
+      const loyaltySavingsCents = Math.max(0, regularSubtotalCents - subtotalCents);
 
       return {
         storeId,
         meta,
         branch,
-        subtotal: Number(subtotal.toFixed(2)),
-        regularSubtotal: Number(regularSubtotal.toFixed(2)),
-        tax: Number(tax.toFixed(2)),
-        gasCost: Number(gasCost.toFixed(2)),
-        grandTotal: Number(grandTotal.toFixed(2)),
-        loyaltySavings: Number(Math.max(0, regularSubtotal - subtotal).toFixed(2)),
+        pricedItemCount,
+        unpricedItemCount,
+        subtotal: fromCents(subtotalCents),
+        regularSubtotal: fromCents(regularSubtotalCents),
+        tax: fromCents(taxCents),
+        gasCost: fromCents(gasCents),
+        grandTotal: fromCents(grandTotalCents),
+        loyaltySavings: fromCents(loyaltySavingsCents),
       };
     });
 
-    const sortedSingleStores = [...singleStoreTotals].sort(
-      (a, b) => a.grandTotal - b.grandTotal
-    );
+    // Prioritize stores that have verified prices entered when ranking single-store totals
+    const sortedSingleStores = [...singleStoreTotals].sort((a, b) => {
+      if (a.pricedItemCount !== b.pricedItemCount) {
+        return b.pricedItemCount - a.pricedItemCount;
+      }
+      return toCents(a.grandTotal) - toCents(b.grandTotal);
+    });
     const cheapestSingleStore = sortedSingleStores[0];
-    const highestSingleStore = sortedSingleStores[sortedSingleStores.length - 1];
-    const singleStoreSpread = Number(
-      (highestSingleStore.grandTotal - cheapestSingleStore.grandTotal).toFixed(2)
+    const storesWithPrices = sortedSingleStores.filter((s) => s.pricedItemCount > 0);
+    const highestSingleStore =
+      storesWithPrices.length > 0
+        ? storesWithPrices[storesWithPrices.length - 1]
+        : sortedSingleStores[sortedSingleStores.length - 1];
+    const singleStoreSpread = fromCents(
+      Math.max(
+        0,
+        toCents(highestSingleStore.grandTotal) -
+          toCents(cheapestSingleStore.grandTotal)
+      )
     );
 
-    // 2. Individual Item-by-Item ("Go Individually" / Split-Store) Totals
+    // 2. Individual Item-by-Item ("Go Individually" / Split-Store) Totals in integer cents
     const buckets: Record<
       string,
       Array<{
@@ -877,34 +1000,60 @@ export default function App() {
         pricesByStore[st.id] = getEffectiveUnitPrice(item, st.id);
       });
 
-      let assignedStore: StoreId = storeIds[0] || 'walmart';
-      let minUnitPrice = Infinity;
-      let maxUnitPrice = -Infinity;
+      // Only compare across active stores that actually have a verified price (> $0.00)
+      const verifiedStores = storeIds.filter(
+        (sId) => toCents(pricesByStore[sId]) > 0
+      );
 
-      storeIds.forEach((sId) => {
-        const p = pricesByStore[sId];
-        if (p < minUnitPrice) {
-          minUnitPrice = p;
+      let assignedStore: StoreId =
+        verifiedStores[0] || cheapestSingleStore?.storeId || storeIds[0] || 'walmart';
+      let minUnitCents = verifiedStores.length > 0 ? Infinity : 0;
+      let maxUnitCents = verifiedStores.length > 0 ? -Infinity : 0;
+
+      verifiedStores.forEach((sId) => {
+        const pCents = toCents(pricesByStore[sId]);
+        if (pCents < minUnitCents) {
+          minUnitCents = pCents;
           assignedStore = sId;
         }
-        if (p > maxUnitPrice) {
-          maxUnitPrice = p;
+        if (pCents > maxUnitCents) {
+          maxUnitCents = pCents;
         }
       });
 
       const finalStore: StoreId =
-        pinnedStore && pinnedStore !== 'auto' && storeIds.includes(pinnedStore)
+        pinnedStore &&
+        pinnedStore !== 'auto' &&
+        storeIds.includes(pinnedStore) &&
+        toCents(pricesByStore[pinnedStore]) > 0
           ? pinnedStore
           : assignedStore;
-      const chosenUnitPrice = pricesByStore[finalStore];
-      const lineTotal = Number((chosenUnitPrice * qty).toFixed(2));
-      const bestSingleLineTotal = Number(
-        ((pricesByStore[cheapestSingleStore.storeId] ?? chosenUnitPrice) * qty).toFixed(2)
-      );
-      const savedVsHighest = Number(((maxUnitPrice - chosenUnitPrice) * qty).toFixed(2));
-      const unitSpread = Number(Math.max(0, maxUnitPrice - minUnitPrice).toFixed(2));
 
-      // Deterministic unit normalization for this grocery item at its lowest/chosen price
+      const chosenUnitPrice =
+        verifiedStores.length > 0 ? pricesByStore[finalStore] : 0;
+      const lineTotalCents = calcLineTotalCents(chosenUnitPrice, qty);
+      const lineTotal = fromCents(lineTotalCents);
+
+      const singleStoreUnitPrice =
+        toCents(pricesByStore[cheapestSingleStore.storeId]) > 0
+          ? pricesByStore[cheapestSingleStore.storeId]
+          : 0;
+      const bestSingleLineTotalCents = calcLineTotalCents(singleStoreUnitPrice, qty);
+      const bestSingleLineTotal = fromCents(bestSingleLineTotalCents);
+
+      const unitSavedCents =
+        verifiedStores.length > 0
+          ? Math.max(0, maxUnitCents - toCents(chosenUnitPrice))
+          : 0;
+      const savedVsHighest = fromCents(
+        calcLineTotalCents(fromCents(unitSavedCents), qty)
+      );
+      const unitSpread =
+        verifiedStores.length > 0
+          ? fromCents(Math.max(0, maxUnitCents - minUnitCents))
+          : 0;
+
+      // Deterministic unit normalization for this grocery item at its verified price
       const parsedPkg = parseCatalogUnitString(item.unit, item.category);
       const normalizedUnit = normalizeShelfTagPrice({
         totalPrice: chosenUnitPrice,
@@ -913,17 +1062,20 @@ export default function App() {
         unitType: parsedPkg.unitType,
       });
 
-      if (!buckets[finalStore]) {
-        buckets[finalStore] = [];
+      // Only include items with a verified price (> $0.00) in the Split-Store checkout buckets
+      if (toCents(chosenUnitPrice) > 0) {
+        if (!buckets[finalStore]) {
+          buckets[finalStore] = [];
+        }
+        buckets[finalStore].push({
+          item,
+          qty,
+          unitPrice: chosenUnitPrice,
+          lineTotal,
+          savedVsHighest,
+          checked,
+        });
       }
-      buckets[finalStore].push({
-        item,
-        qty,
-        unitPrice: chosenUnitPrice,
-        lineTotal,
-        savedVsHighest,
-        checked,
-      });
 
       return {
         item,
@@ -931,8 +1083,9 @@ export default function App() {
         checked: Boolean(checked),
         pinnedStore: pinnedStore || 'auto',
         pricesByStore,
-        minUnitPrice: Number(minUnitPrice.toFixed(2)),
-        maxUnitPrice: Number(maxUnitPrice.toFixed(2)),
+        hasAnyVerifiedPrice: verifiedStores.length > 0,
+        minUnitPrice: fromCents(minUnitCents === Infinity ? 0 : minUnitCents),
+        maxUnitPrice: fromCents(maxUnitCents === -Infinity ? 0 : maxUnitCents),
         unitSpread,
         cheapestAutoStore: assignedStore,
         chosenStore: finalStore,
@@ -999,9 +1152,9 @@ export default function App() {
       };
     });
 
-    let splitSubtotal = 0;
-    let splitTax = 0;
-    let splitGas = 0;
+    let splitSubtotalCents = 0;
+    let splitTaxCents = 0;
+    let splitGasCents = 0;
     let activeStoresVisited = 0;
 
     storeIds.forEach((sId) => {
@@ -1009,21 +1162,27 @@ export default function App() {
       if (storeItems.length > 0) {
         activeStoresVisited += 1;
         const branch = getStoreBranch(sId, currentRegion);
-        const sub = storeItems.reduce((acc, el) => acc + el.lineTotal, 0);
-        splitSubtotal += sub;
-        splitTax += sub * branch.taxRate;
+        const subCents = storeItems.reduce(
+          (acc, el) => acc + toCents(el.lineTotal),
+          0
+        );
+        splitSubtotalCents += subCents;
+        splitTaxCents += calcTaxCents(subCents, branch.taxRate);
         if (includeGasEstimate) {
-          splitGas += ((branch.distanceMiles * 2) / 25) * currentRegion.gasPricePerGallon;
+          splitGasCents += toCents(
+            ((branch.distanceMiles * 2) / 25) * currentRegion.gasPricePerGallon
+          );
         }
       }
     });
 
-    const splitGrandTotal = Number((splitSubtotal + splitTax + splitGas).toFixed(2));
-    const extraSavingsOverBestSingle = Number(
-      (cheapestSingleStore.grandTotal - splitGrandTotal).toFixed(2)
+    const splitGrandTotalCents = splitSubtotalCents + splitTaxCents + splitGasCents;
+    const splitGrandTotal = fromCents(splitGrandTotalCents);
+    const extraSavingsOverBestSingle = fromCents(
+      Math.max(0, toCents(cheapestSingleStore.grandTotal) - splitGrandTotalCents)
     );
-    const totalSavingsOverWorstSingle = Number(
-      (highestSingleStore.grandTotal - splitGrandTotal).toFixed(2)
+    const totalSavingsOverWorstSingle = fromCents(
+      Math.max(0, toCents(highestSingleStore.grandTotal) - splitGrandTotalCents)
     );
 
     return {
@@ -1034,9 +1193,9 @@ export default function App() {
       singleStoreSpread,
       lineComparisons,
       buckets,
-      splitSubtotal: Number(splitSubtotal.toFixed(2)),
-      splitTax: Number(splitTax.toFixed(2)),
-      splitGas: Number(splitGas.toFixed(2)),
+      splitSubtotal: fromCents(splitSubtotalCents),
+      splitTax: fromCents(splitTaxCents),
+      splitGas: fromCents(splitGasCents),
       splitGrandTotal,
       activeStoresVisited,
       extraSavingsOverBestSingle,
@@ -1058,33 +1217,38 @@ export default function App() {
     const rows = [...pricingAnalysis.lineComparisons];
     if (listSortBy === 'cheapest_per_item') {
       return rows.sort((a, b) => {
-        if (a.minUnitPrice !== b.minUnitPrice) {
-          return a.minUnitPrice - b.minUnitPrice;
+        const aP = a.minUnitPrice > 0 ? toCents(a.minUnitPrice) : Number.MAX_SAFE_INTEGER;
+        const bP = b.minUnitPrice > 0 ? toCents(b.minUnitPrice) : Number.MAX_SAFE_INTEGER;
+        if (aP !== bP) {
+          return aP - bP;
         }
-        return a.lineTotal - b.lineTotal;
+        return toCents(a.lineTotal) - toCents(b.lineTotal);
       });
     }
     if (listSortBy === 'total_cost_impact') {
       return rows.sort((a, b) => {
-        const impactA =
-          strategyMode === 'best_overall' ? a.bestSingleLineTotal : a.lineTotal;
-        const impactB =
-          strategyMode === 'best_overall' ? b.bestSingleLineTotal : b.lineTotal;
+        const impactA = toCents(
+          strategyMode === 'best_overall' ? a.bestSingleLineTotal : a.lineTotal
+        );
+        const impactB = toCents(
+          strategyMode === 'best_overall' ? b.bestSingleLineTotal : b.lineTotal
+        );
         if (impactB !== impactA) {
           return impactB - impactA;
         }
-        return b.savedVsHighest - a.savedVsHighest;
+        return toCents(b.savedVsHighest) - toCents(a.savedVsHighest);
       });
     }
     if (listSortBy === 'biggest_savings') {
       return rows.sort((a, b) => {
-        if (b.savedVsHighest !== a.savedVsHighest) {
-          return b.savedVsHighest - a.savedVsHighest;
-        }
-        const impactA =
-          strategyMode === 'best_overall' ? a.bestSingleLineTotal : a.lineTotal;
-        const impactB =
-          strategyMode === 'best_overall' ? b.bestSingleLineTotal : b.lineTotal;
+        const diff = toCents(b.savedVsHighest) - toCents(a.savedVsHighest);
+        if (diff !== 0) return diff;
+        const impactA = toCents(
+          strategyMode === 'best_overall' ? a.bestSingleLineTotal : a.lineTotal
+        );
+        const impactB = toCents(
+          strategyMode === 'best_overall' ? b.bestSingleLineTotal : b.lineTotal
+        );
         return impactB - impactA;
       });
     }
@@ -1113,10 +1277,13 @@ export default function App() {
 
   const topCostImpactItems = useMemo(() => {
     return [...pricingAnalysis.lineComparisons]
+      .filter((row) => toCents(row.lineTotal) > 0 || toCents(row.bestSingleLineTotal) > 0)
       .map((row) => {
         const lineTotal =
           strategyMode === 'best_overall' ? row.bestSingleLineTotal : row.lineTotal;
-        const unitPrice = Number((lineTotal / Math.max(1, row.qty)).toFixed(2));
+        const unitPrice = fromCents(
+          Math.round(toCents(lineTotal) / Math.max(1, row.qty))
+        );
         return {
           id: row.item.id,
           name: row.item.name,
@@ -1125,7 +1292,7 @@ export default function App() {
           lineTotal,
         };
       })
-      .sort((a, b) => b.lineTotal - a.lineTotal)
+      .sort((a, b) => toCents(b.lineTotal) - toCents(a.lineTotal))
       .slice(0, 3);
   }, [pricingAnalysis.lineComparisons, strategyMode]);
 
@@ -1210,26 +1377,36 @@ export default function App() {
         storeName: getStoreMeta(activeStoreIds[0] || 'walmart').shortName,
       };
     }
-    let bestTotal = Infinity;
+    let bestTotalCents = Infinity;
+    let bestPricedCount = -1;
     let bestStoreName = getStoreMeta(activeStoreIds[0] || 'walmart').shortName;
 
     activeStoreIds.forEach((storeId) => {
       const branch = getStoreBranch(storeId, currentRegion);
       const meta = getStoreMeta(storeId);
-      let sub = 0;
+      let subCents = 0;
+      let pricedCount = 0;
       items.forEach(({ item, qty }) => {
-        sub += getEffectiveUnitPrice(item, storeId) * qty;
+        const uPrice = getEffectiveUnitPrice(item, storeId);
+        if (toCents(uPrice) > 0) {
+          subCents += calcLineTotalCents(uPrice, qty);
+          pricedCount += 1;
+        }
       });
-      const tax = sub * branch.taxRate;
-      const grand = Number((sub + tax).toFixed(2));
-      if (grand < bestTotal) {
-        bestTotal = grand;
+      const taxCents = calcTaxCents(subCents, branch.taxRate);
+      const grandCents = subCents + taxCents;
+      if (
+        pricedCount > bestPricedCount ||
+        (pricedCount === bestPricedCount && grandCents < bestTotalCents)
+      ) {
+        bestPricedCount = pricedCount;
+        bestTotalCents = grandCents;
         bestStoreName = meta.shortName;
       }
     });
 
     return {
-      total: bestTotal === Infinity ? 0 : bestTotal,
+      total: bestTotalCents === Infinity ? 0 : fromCents(bestTotalCents),
       storeName: bestStoreName,
     };
   };
@@ -1690,11 +1867,12 @@ export default function App() {
     );
   };
 
-  // Start editing a specific row in the list (populates prices for all available stores)
+  // Start editing a specific row in the list (populates only verified prices, or blank when No Price Set)
   const startEditingRow = (entry: CartEntry) => {
     const pricesMap: Record<string, string> = {};
     allStoreList.forEach((st) => {
-      pricesMap[st.id] = getEffectiveUnitPrice(entry.item, st.id).toFixed(2);
+      const p = getEffectiveUnitPrice(entry.item, st.id);
+      pricesMap[st.id] = toCents(p) > 0 ? p.toFixed(2) : '';
     });
 
     setEditingItemId(entry.item.id);
@@ -1713,32 +1891,40 @@ export default function App() {
     const cleanUnit = editForm.unit.trim() || '1 Unit';
     const safeQty = Math.max(1, Math.min(99, Number(editForm.qty) || 1));
 
+    const buildNextPrices = (
+      currentPrices: Record<string, StorePricingEntry>
+    ): Record<string, StorePricingEntry> => {
+      const nextPrices: Record<string, StorePricingEntry> = { ...currentPrices };
+      allStoreList.forEach((st) => {
+        const rawStr = (editForm.pricesByStore[st.id] ?? '').trim();
+        const rawVal = parseFloat(rawStr);
+        const cents = Number.isFinite(rawVal) && rawVal > 0 ? toCents(rawVal) : 0;
+        if (cents > 0) {
+          const exactPrice = fromCents(cents);
+          nextPrices[st.id] = {
+            basePrice: exactPrice,
+            loyaltyPrice: exactPrice,
+            storeBrandName: `${st.storeBrandPrefix || st.shortName} ${cleanName}`,
+            storeBrandPrice: exactPrice,
+            promoLabel: 'User Verified',
+            inStock: true,
+          };
+        } else {
+          delete nextPrices[st.id];
+        }
+      });
+      return nextPrices;
+    };
+
     setCart((prev) =>
       prev.map((entry) => {
         if (entry.item.id !== itemId) return entry;
-        const nextPrices: Record<string, StorePricingEntry> = { ...entry.item.prices };
-        allStoreList.forEach((st) => {
-          const rawVal = parseFloat(editForm.pricesByStore[st.id] ?? '');
-          const existing = getStorePricingEntry(entry.item, st.id);
-          if (!Number.isNaN(rawVal) && rawVal > 0) {
-            const norm = Number(Math.max(0.05, rawVal).toFixed(2));
-            nextPrices[st.id] = {
-              ...existing,
-              basePrice: norm,
-              loyaltyPrice: norm,
-              storeBrandPrice: norm,
-            };
-          } else {
-            nextPrices[st.id] = existing;
-          }
-        });
-
         const updatedItem: GroceryCatalogItem = {
           ...entry.item,
           name: cleanName,
           unit: cleanUnit,
           category: editForm.category,
-          prices: nextPrices,
+          prices: buildNextPrices(entry.item.prices),
         };
         return {
           ...entry,
@@ -1748,111 +1934,53 @@ export default function App() {
       })
     );
 
+    setCatalogItems((prev) =>
+      prev.map((catItem) => {
+        if (catItem.id !== itemId) return catItem;
+        return {
+          ...catItem,
+          name: cleanName,
+          unit: cleanUnit,
+          category: editForm.category,
+          prices: buildNextPrices(catItem.prices),
+        };
+      })
+    );
+
     setEditingItemId(null);
-    setPriceStatusMessage(`Saved custom shelf prices for ${cleanName}.`);
+    setPriceStatusMessage(`Saved verified shelf prices for ${cleanName}.`);
   };
 
-  // Refresh all cart item prices using verified catalog + live AI retail lookup
-  const handleRefreshAllCartPrices = async () => {
+  // Sync cart items with any verified user-entered prices stored in catalogItems (never guesses or fabricates prices)
+  const handleRefreshAllCartPrices = () => {
     if (cart.length === 0 || isRefreshingPrices) return;
     setIsRefreshingPrices(true);
-    setPriceStatusMessage(null);
 
-    // 1. Immediately apply verified 2025/2026 catalog / smart keyword prices
     setCart((prev) =>
       prev.map((entry) => {
-        const catMatch = GROCERY_CATALOG.find(
+        const catMatch = catalogItems.find(
           (c) =>
             c.id === entry.item.id ||
             c.name.toLowerCase() === entry.item.name.toLowerCase()
         );
-        if (catMatch) {
-          return { ...entry, item: { ...catMatch, id: entry.item.id } };
-        }
-        const smart = estimateRealisticItemPrices(
-          entry.item.name,
-          entry.item.unit,
-          entry.item.category
-        );
-        return { ...entry, item: { ...smart, id: entry.item.id } };
+        if (!catMatch) return entry;
+        return {
+          ...entry,
+          item: {
+            ...entry.item,
+            prices: {
+              ...catMatch.prices,
+              ...entry.item.prices,
+            },
+          },
+        };
       })
     );
 
-    // 2. Also query backend /api/refresh-cart-prices for any custom non-catalog items if online
-    try {
-      const customEntries = cart.filter(
-        (e) =>
-          !GROCERY_CATALOG.some(
-            (c) =>
-              c.id === e.item.id ||
-              c.name.toLowerCase() === e.item.name.toLowerCase()
-          )
-      );
-      if (customEntries.length > 0) {
-        const res = await fetch(getApiEndpoint('/api/refresh-cart-prices'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            zipCode: currentRegion.zip,
-            items: customEntries.map((e) => ({
-              id: e.item.id,
-              name: e.item.name,
-              unit: e.item.unit,
-              category: e.item.category,
-            })),
-          }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const updates: any[] = Array.isArray(data?.updatedPrices)
-            ? data.updatedPrices
-            : [];
-          if (updates.length > 0) {
-            setCart((prev) =>
-              prev.map((entry) => {
-                const found = updates.find((u) => u.id === entry.item.id);
-                if (!found) return entry;
-                return {
-                  ...entry,
-                  item: {
-                    ...entry.item,
-                    prices: {
-                      food_city: {
-                        ...entry.item.prices.food_city,
-                        basePrice: Number(found.foodCityBasePrice || found.foodCityLoyaltyPrice || entry.item.prices.food_city.basePrice),
-                        loyaltyPrice: Number(found.foodCityLoyaltyPrice || entry.item.prices.food_city.loyaltyPrice),
-                        storeBrandPrice: Number(found.foodCityStoreBrandPrice || entry.item.prices.food_city.storeBrandPrice),
-                      },
-                      food_lion: {
-                        ...entry.item.prices.food_lion,
-                        basePrice: Number(found.foodLionBasePrice || found.foodLionLoyaltyPrice || entry.item.prices.food_lion.basePrice),
-                        loyaltyPrice: Number(found.foodLionLoyaltyPrice || entry.item.prices.food_lion.loyaltyPrice),
-                        storeBrandPrice: Number(found.foodLionStoreBrandPrice || entry.item.prices.food_lion.storeBrandPrice),
-                      },
-                      walmart: {
-                        ...entry.item.prices.walmart,
-                        basePrice: Number(found.walmartBasePrice || entry.item.prices.walmart.basePrice),
-                        loyaltyPrice: Number(found.walmartBasePrice || entry.item.prices.walmart.loyaltyPrice),
-                        storeBrandPrice: Number(found.walmartStoreBrandPrice || entry.item.prices.walmart.storeBrandPrice),
-                      },
-                    },
-                  },
-                };
-              })
-            );
-          }
-        }
-      }
-      setPriceStatusMessage(
-        `Updated all ${cart.length} items to verified ${currentRegion.city}, ${currentRegion.state} store prices.`
-      );
-    } catch {
-      setPriceStatusMessage(
-        `Updated all ${cart.length} items to verified ${currentRegion.city}, ${currentRegion.state} store prices.`
-      );
-    } finally {
-      setIsRefreshingPrices(false);
-    }
+    setIsRefreshingPrices(false);
+    setPriceStatusMessage(
+      'Synced cart with your verified localStorage store prices. Unpriced stores remain "No Price Set" ($0.00) until entered.'
+    );
   };
 
   const handleZipSubmit = (e: React.FormEvent) => {
@@ -1994,7 +2122,7 @@ export default function App() {
             setNewItemName(itemName);
           }
           if (totalPrice !== null && totalPrice > 0) {
-            setTagPriceA(totalPrice.toFixed(2));
+            setTagPriceA(fromCents(toCents(totalPrice)).toFixed(2));
           }
           const resolvedQtyCount = quantityCount && quantityCount > 0 ? quantityCount : 1;
           setTagQtyCountA(String(resolvedQtyCount));
@@ -2011,7 +2139,7 @@ export default function App() {
             setScanTagError('Tag unclear—enter price & weight manually');
           } else {
             setScanTagSuccessNote(
-              `Scanned shelf tag${itemName ? `: ${itemName}` : ''} ($${totalPrice.toFixed(2)}).`
+              `Scanned shelf tag${itemName ? `: ${itemName}` : ''} ($${fromCents(toCents(totalPrice)).toFixed(2)}).`
             );
           }
         } else {
@@ -2019,7 +2147,7 @@ export default function App() {
             setTagNameB(itemName);
           }
           if (totalPrice !== null && totalPrice > 0) {
-            setTagPriceB(totalPrice.toFixed(2));
+            setTagPriceB(fromCents(toCents(totalPrice)).toFixed(2));
           }
           setTagQtyCountB(String(quantityCount && quantityCount > 0 ? quantityCount : 1));
           if (unitAmount !== null && unitAmount > 0) {
@@ -2032,7 +2160,7 @@ export default function App() {
             setScanTagError('Tag unclear—enter price & weight manually');
           } else {
             setScanTagSuccessNote(
-              `Scanned Comparison Tag B${itemName ? `: ${itemName}` : ''} ($${totalPrice.toFixed(2)}).`
+              `Scanned Comparison Tag B${itemName ? `: ${itemName}` : ''} ($${fromCents(toCents(totalPrice)).toFixed(2)}).`
             );
           }
         }
@@ -2049,19 +2177,19 @@ export default function App() {
         setShowShelfNormalizer(true);
         setNewItemName(itemName || entry.item.name);
         if (totalPrice !== null && totalPrice > 0) {
-          setTagPriceA(totalPrice.toFixed(2));
+          setTagPriceA(fromCents(toCents(totalPrice)).toFixed(2));
         }
         setTagQtyCountA(String(resolvedQtyCount));
         setTagUnitAmountA(String(resolvedAmt));
         setTagUnitTypeA(resolvedType);
         setTagStoreA(targetStore);
 
-        if (totalPrice !== null && totalPrice > 0) {
-          const cleanPrice = Number(totalPrice.toFixed(2));
+        if (totalPrice !== null && toCents(totalPrice) > 0) {
+          const cleanPrice = fromCents(toCents(totalPrice));
+          const meta = getStoreMeta(targetStore);
           setCart((prev) =>
             prev.map((c) => {
               if (c.item.id !== entry.item.id) return c;
-              const existingPricing = getStorePricingEntry(c.item, targetStore);
               return {
                 ...c,
                 item: {
@@ -2071,12 +2199,34 @@ export default function App() {
                   prices: {
                     ...c.item.prices,
                     [targetStore]: {
-                      ...existingPricing,
                       basePrice: cleanPrice,
                       loyaltyPrice: cleanPrice,
+                      storeBrandName: `${meta.storeBrandPrefix || meta.shortName} ${itemName || c.item.name}`,
                       storeBrandPrice: cleanPrice,
                       promoLabel: 'Scanned Tag',
+                      inStock: true,
                     },
+                  },
+                },
+              };
+            })
+          );
+          setCatalogItems((prev) =>
+            prev.map((catItem) => {
+              if (catItem.id !== entry.item.id) return catItem;
+              return {
+                ...catItem,
+                name: itemName || catItem.name,
+                unit: structuredUnit,
+                prices: {
+                  ...catItem.prices,
+                  [targetStore]: {
+                    basePrice: cleanPrice,
+                    loyaltyPrice: cleanPrice,
+                    storeBrandName: `${meta.storeBrandPrefix || meta.shortName} ${itemName || catItem.name}`,
+                    storeBrandPrice: cleanPrice,
+                    promoLabel: 'Scanned Tag',
+                    inStock: true,
                   },
                 },
               };
@@ -2094,11 +2244,11 @@ export default function App() {
             }));
           }
           setPriceStatusMessage(
-            `Scanned shelf tag for ${itemName || entry.item.name} at ${getStoreMeta(targetStore).shortName}: $${cleanPrice.toFixed(2)} (${structuredUnit})`
+            `Scanned shelf tag for ${itemName || entry.item.name} at ${meta.shortName}: $${cleanPrice.toFixed(2)} (${structuredUnit})`
           );
         } else {
           setScanTagError('Tag unclear—enter price & weight manually');
-          startEditingRow(entry);
+          startEditingRow(target.entry);
         }
       }
     } catch {
@@ -2180,10 +2330,13 @@ export default function App() {
       slot === 'A'
         ? newItemName.trim() || 'Scanned Shelf Item'
         : tagNameB.trim() || 'Compared Shelf Item';
-    const priceVal = Math.max(
-      0.05,
-      parseFloat(slot === 'A' ? tagPriceA : tagPriceB) || 2.99
-    );
+    const rawPriceInput = parseFloat(slot === 'A' ? tagPriceA : tagPriceB);
+    const priceCents =
+      Number.isFinite(rawPriceInput) && rawPriceInput > 0
+        ? toCents(rawPriceInput)
+        : 0;
+    const exactPrice = fromCents(priceCents);
+
     const qtyCountVal = Math.max(
       1,
       Math.round(parseFloat(slot === 'A' ? tagQtyCountA : tagQtyCountB) || 1)
@@ -2194,6 +2347,7 @@ export default function App() {
     );
     const unitTypeVal = slot === 'A' ? tagUnitTypeA : tagUnitTypeB;
     const targetStore = slot === 'A' ? tagStoreA : tagStoreB;
+    const meta = getStoreMeta(targetStore);
 
     const structuredUnit = formatStructuredUnitString(
       qtyCountVal,
@@ -2206,18 +2360,17 @@ export default function App() {
       newItemCategory
     );
 
-    // Override the scanned store's price with the exact shelf tag price
-    const baseEntry = getStorePricingEntry(baseline, targetStore);
-    const updatedPrices = {
-      ...baseline.prices,
-      [targetStore]: {
-        ...baseEntry,
-        basePrice: Number(priceVal.toFixed(2)),
-        loyaltyPrice: Number(priceVal.toFixed(2)),
-        storeBrandPrice: Number(priceVal.toFixed(2)),
+    const updatedPrices: Record<string, StorePricingEntry> = {};
+    if (priceCents > 0) {
+      updatedPrices[targetStore] = {
+        basePrice: exactPrice,
+        loyaltyPrice: exactPrice,
+        storeBrandName: `${meta.storeBrandPrefix || meta.shortName} ${rawName}`,
+        storeBrandPrice: exactPrice,
         promoLabel: 'Scanned Tag',
-      },
-    };
+        inStock: true,
+      };
+    }
 
     const createdItem: GroceryCatalogItem = {
       ...baseline,
@@ -2234,112 +2387,96 @@ export default function App() {
       setNewItemName('');
     }
     setScanTagSuccessNote(
-      `Added "${rawName}" (${structuredUnit} @ $${priceVal.toFixed(2)}) to your grocery list.`
+      priceCents > 0
+        ? `Added "${rawName}" (${structuredUnit} @ $${exactPrice.toFixed(2)} at ${meta.shortName}) to your grocery list.`
+        : `Added "${rawName}" (${structuredUnit}) to your grocery list.`
     );
   };
 
-  // Add single item (checks catalog match first, otherwise calls AI estimator with instant local fallback)
-  const handleAddSingleItem = async (e: React.FormEvent) => {
+  // Add single item strictly without AI/mock price guessing (starts with No Price Set unless user typed a price or matched a user-priced catalog item)
+  const handleAddSingleItem = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = newItemName.trim();
     if (!trimmed || isAddingItem) return;
 
-    const safeQty = Math.max(1, Math.min(99, Number(newItemQty) || 1));
+    const parsedLine = parseSingleRawLine(trimmed);
+    const cleanItemName = parsedLine.cleanName || trimmed;
+    const safeQty = Math.max(
+      1,
+      Math.min(
+        99,
+        parsedLine.qty > 1 ? parsedLine.qty : Number(newItemQty) || 1
+      )
+    );
 
-    // Check if there is an exact or close catalog match first for instant response
+    // Check if there is an exact catalog match first
     const existingCatalogMatch = catalogItems.find(
-      (c) => c.name.toLowerCase() === trimmed.toLowerCase()
+      (c) => c.name.toLowerCase() === cleanItemName.toLowerCase()
     );
     if (existingCatalogMatch) {
-      addCatalogItemToCart(existingCatalogMatch, safeQty);
+      if (parsedLine.explicitPriceCents && parsedLine.explicitPriceCents > 0) {
+        const exactPrice = fromCents(parsedLine.explicitPriceCents);
+        const targetStore = tagStoreA || activeStoreIds[0] || 'walmart';
+        const meta = getStoreMeta(targetStore);
+        const updatedItem: GroceryCatalogItem = {
+          ...existingCatalogMatch,
+          prices: {
+            ...existingCatalogMatch.prices,
+            [targetStore]: {
+              basePrice: exactPrice,
+              loyaltyPrice: exactPrice,
+              storeBrandName: `${meta.storeBrandPrefix || meta.shortName} ${existingCatalogMatch.name}`,
+              storeBrandPrice: exactPrice,
+              promoLabel: 'User Verified',
+              inStock: true,
+            },
+          },
+        };
+        setCatalogItems((prev) =>
+          prev.map((c) => (c.id === updatedItem.id ? updatedItem : c))
+        );
+        addCatalogItemToCart(updatedItem, safeQty);
+      } else {
+        addCatalogItemToCart(existingCatalogMatch, safeQty);
+      }
       setNewItemName('');
       setNewItemQty(1);
       return;
     }
 
-    setIsAddingItem(true);
-    setCustomItemError(null);
+    const created = buildFallbackItem(
+      cleanItemName,
+      newItemUnit || '1 Unit',
+      newItemCategory
+    );
 
-    try {
-      const response = await fetch(getApiEndpoint('/api/estimate-item'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          itemName: `${trimmed} (${newItemUnit})`,
-          zipCode,
-        }),
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        const fallbackRef = buildFallbackItem(trimmed, newItemUnit || '1 Unit', newItemCategory);
-        const fcLoyalty = Number(data.foodCityPrice) || fallbackRef.prices.food_city.loyaltyPrice;
-        const fcBase = Number(data.foodCityBasePrice) || Number((fcLoyalty * 1.12).toFixed(2));
-        const fcBrand = Number(data.foodCityStoreBrandPrice) || Number((fcLoyalty * 0.85).toFixed(2));
-
-        const flLoyalty = Number(data.foodLionPrice) || fallbackRef.prices.food_lion.loyaltyPrice;
-        const flBase = Number(data.foodLionBasePrice) || Number((flLoyalty * 1.12).toFixed(2));
-        const flBrand = Number(data.foodLionStoreBrandPrice) || Number((flLoyalty * 0.85).toFixed(2));
-
-        const wmBase = Number(data.walmartPrice) || fallbackRef.prices.walmart.basePrice;
-        const wmBrand = Number(data.walmartStoreBrandPrice) || Number((wmBase * 0.82).toFixed(2));
-
-        const createdItem: GroceryCatalogItem = {
-          id: `custom-${Date.now()}`,
-          name: data.name || trimmed,
-          category: (data.category as any) || newItemCategory,
-          unit: data.unit || newItemUnit || '1 Unit',
-          prices: {
-            food_city: {
-              basePrice: Number(fcBase.toFixed(2)),
-              loyaltyPrice: Number(fcLoyalty.toFixed(2)),
-              storeBrandName: `Food City ${data.name || trimmed}`,
-              storeBrandPrice: Number(fcBrand.toFixed(2)),
-              promoLabel: data.foodCityPromo || 'ValuCard Price',
-              inStock: true,
-            },
-            food_lion: {
-              basePrice: Number(flBase.toFixed(2)),
-              loyaltyPrice: Number(flLoyalty.toFixed(2)),
-              storeBrandName: `Food Lion ${data.name || trimmed}`,
-              storeBrandPrice: Number(flBrand.toFixed(2)),
-              promoLabel: data.foodLionPromo || 'MVP Price',
-              inStock: true,
-            },
-            walmart: {
-              basePrice: Number(wmBase.toFixed(2)),
-              loyaltyPrice: Number(wmBase.toFixed(2)),
-              storeBrandName: `Great Value ${data.name || trimmed}`,
-              storeBrandPrice: Number(wmBrand.toFixed(2)),
-              promoLabel: data.walmartPromo || 'Everyday Low',
-              inStock: true,
-            },
-          },
-        };
-
-        setCatalogItems((prev) => [createdItem, ...prev]);
-        addCatalogItemToCart(createdItem, safeQty);
-      } else {
-        // Graceful instant local fallback if API key is not set
-        const fallback = buildFallbackItem(trimmed, newItemUnit || '1 Unit', newItemCategory);
-        setCatalogItems((prev) => [fallback, ...prev]);
-        addCatalogItemToCart(fallback, safeQty);
-      }
-      setNewItemName('');
-      setNewItemQty(1);
-    } catch {
-      const fallback = buildFallbackItem(trimmed, newItemUnit || '1 Unit', newItemCategory);
-      setCatalogItems((prev) => [fallback, ...prev]);
-      addCatalogItemToCart(fallback, safeQty);
-      setNewItemName('');
-      setNewItemQty(1);
-    } finally {
-      setIsAddingItem(false);
+    if (parsedLine.explicitPriceCents && parsedLine.explicitPriceCents > 0) {
+      const exactPrice = fromCents(parsedLine.explicitPriceCents);
+      const targetStore = tagStoreA || activeStoreIds[0] || 'walmart';
+      const meta = getStoreMeta(targetStore);
+      created.prices[targetStore] = {
+        basePrice: exactPrice,
+        loyaltyPrice: exactPrice,
+        storeBrandName: `${meta.storeBrandPrefix || meta.shortName} ${created.name}`,
+        storeBrandPrice: exactPrice,
+        promoLabel: 'User Verified',
+        inStock: true,
+      };
     }
+
+    setCatalogItems((prev) => [created, ...prev]);
+    addCatalogItemToCart(created, safeQty);
+    setNewItemName('');
+    setNewItemQty(1);
+    setPriceStatusMessage(
+      parsedLine.explicitPriceCents
+        ? `Added "${created.name}" with verified price $${fromCents(parsedLine.explicitPriceCents).toFixed(2)}.`
+        : `Added "${created.name}" — tap Quick Edit on any store column to set its verified price.`
+    );
   };
 
-  // Bulk Paste / Import Multi-Line Grocery List
-  const handleBulkImportList = async (e: React.FormEvent) => {
+  // Bulk Paste / Import Multi-Line Grocery List (zero AI price guessing; preserves user-entered prices or sets No Price Set)
+  const handleBulkImportList = (e: React.FormEvent) => {
     e.preventDefault();
     const lines = bulkListText
       .split(/\r?\n|,/)
@@ -2352,114 +2489,71 @@ export default function App() {
     setCustomItemError(null);
 
     try {
-      // First separate lines that already match our verified catalog vs unknown items
       const resolvedEntries: CartEntry[] = [];
-      const unmatchedLines: string[] = [];
+      const newCatalogAdditions: GroceryCatalogItem[] = [];
+      const defaultStore = tagStoreA || activeStoreIds[0] || 'walmart';
+      const defaultMeta = getStoreMeta(defaultStore);
 
       lines.forEach((line) => {
-        const { qty, cleanName } = parseSingleRawLine(line);
+        const { qty, cleanName, explicitPriceCents } = parseSingleRawLine(line);
+        if (!cleanName) return;
         const lower = cleanName.toLowerCase();
         const found = catalogItems.find(
           (c) =>
+            c.name.toLowerCase() === lower ||
             c.name.toLowerCase().includes(lower) ||
-            lower.includes(c.name.toLowerCase().split(' ')[0]) &&
-              c.name.toLowerCase().split(' ').some((w) => w.length > 3 && lower.includes(w))
+            lower.includes(c.name.toLowerCase())
         );
 
         if (found) {
+          const itemToUse: GroceryCatalogItem =
+            explicitPriceCents && explicitPriceCents > 0
+              ? {
+                  ...found,
+                  prices: {
+                    ...found.prices,
+                    [defaultStore]: {
+                      basePrice: fromCents(explicitPriceCents),
+                      loyaltyPrice: fromCents(explicitPriceCents),
+                      storeBrandName: `${defaultMeta.storeBrandPrefix || defaultMeta.shortName} ${found.name}`,
+                      storeBrandPrice: fromCents(explicitPriceCents),
+                      promoLabel: 'User Verified',
+                      inStock: true,
+                    },
+                  },
+                }
+              : found;
           resolvedEntries.push({
-            item: found,
+            item: itemToUse,
             qty,
             pinnedStore: 'auto',
             checked: false,
           });
         } else {
-          unmatchedLines.push(`${qty}x ${cleanName}`);
+          const fb = buildFallbackItem(cleanName);
+          if (explicitPriceCents && explicitPriceCents > 0) {
+            const exactPrice = fromCents(explicitPriceCents);
+            fb.prices[defaultStore] = {
+              basePrice: exactPrice,
+              loyaltyPrice: exactPrice,
+              storeBrandName: `${defaultMeta.storeBrandPrefix || defaultMeta.shortName} ${fb.name}`,
+              storeBrandPrice: exactPrice,
+              promoLabel: 'User Verified',
+              inStock: true,
+            };
+          }
+          newCatalogAdditions.push(fb);
+          resolvedEntries.push({
+            item: fb,
+            qty,
+            pinnedStore: 'auto',
+            checked: false,
+          });
         }
       });
 
-      // If there are unmatched custom items, try batch AI pricing or fallback
-      if (unmatchedLines.length > 0) {
-        try {
-          const response = await fetch(getApiEndpoint('/api/parse-list'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              rawListText: unmatchedLines.join('\n'),
-              zipCode,
-            }),
-          });
-
-          if (response.ok) {
-            const data = await response.json();
-            const parsedArray = Array.isArray(data.items) ? data.items : [];
-            parsedArray.forEach((pItem: any) => {
-              const fcP = Number(pItem.foodCityPrice) || 3.49;
-              const flP = Number(pItem.foodLionPrice) || 3.39;
-              const wmP = Number(pItem.walmartPrice) || 3.19;
-              const customCatalogItem: GroceryCatalogItem = {
-                id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-                name: pItem.name || 'Custom Item',
-                category: (pItem.category as any) || 'Pantry',
-                unit: pItem.unit || '1 Unit',
-                prices: {
-                  food_city: {
-                    basePrice: Number((fcP * 1.06).toFixed(2)),
-                    loyaltyPrice: Number(fcP.toFixed(2)),
-                    storeBrandName: `Food City ${pItem.name}`,
-                    storeBrandPrice: Number((fcP * 0.88).toFixed(2)),
-                    promoLabel: 'ValuCard Est.',
-                    inStock: true,
-                  },
-                  food_lion: {
-                    basePrice: Number((flP * 1.06).toFixed(2)),
-                    loyaltyPrice: Number(flP.toFixed(2)),
-                    storeBrandName: `Food Lion ${pItem.name}`,
-                    storeBrandPrice: Number((flP * 0.88).toFixed(2)),
-                    promoLabel: 'MVP Est.',
-                    inStock: true,
-                  },
-                  walmart: {
-                    basePrice: Number(wmP.toFixed(2)),
-                    loyaltyPrice: Number(wmP.toFixed(2)),
-                    storeBrandName: `Great Value ${pItem.name}`,
-                    storeBrandPrice: Number((wmP * 0.86).toFixed(2)),
-                    promoLabel: 'Everyday Low',
-                    inStock: true,
-                  },
-                },
-              };
-              resolvedEntries.push({
-                item: customCatalogItem,
-                qty: Math.max(1, Number(pItem.quantity) || 1),
-                pinnedStore: 'auto',
-                checked: false,
-              });
-            });
-          } else {
-            unmatchedLines.forEach((rawLine) => {
-              const { qty, cleanName } = parseSingleRawLine(rawLine);
-              const fb = buildFallbackItem(cleanName);
-              resolvedEntries.push({
-                item: fb,
-                qty,
-                pinnedStore: 'auto',
-                checked: false,
-              });
-            });
-          }
-        } catch {
-          unmatchedLines.forEach((rawLine) => {
-            const { qty, cleanName } = parseSingleRawLine(rawLine);
-            const fb = buildFallbackItem(cleanName);
-            resolvedEntries.push({
-              item: fb,
-              qty,
-              pinnedStore: 'auto',
-              checked: false,
-            });
-          });
-        }
+      if (newCatalogAdditions.length > 0) {
+        setCatalogItems((prev) => [...newCatalogAdditions, ...prev]);
       }
 
       setCart((prev) => {
@@ -2471,6 +2565,13 @@ export default function App() {
           if (idx >= 0) {
             baseList[idx] = {
               ...baseList[idx],
+              item: {
+                ...baseList[idx].item,
+                prices: {
+                  ...baseList[idx].item.prices,
+                  ...newEntry.item.prices,
+                },
+              },
               qty: replaceExistingOnImport
                 ? newEntry.qty
                 : baseList[idx].qty + newEntry.qty,
@@ -2483,6 +2584,9 @@ export default function App() {
       });
 
       setShowBulkPastePanel(false);
+      setPriceStatusMessage(
+        `Imported ${resolvedEntries.length} items. Tap any store cell to Quick Edit verified prices.`
+      );
     } finally {
       setIsImportingBulk(false);
     }
@@ -4668,56 +4772,141 @@ export default function App() {
 
                               <div className="text-right shrink-0">
                                 <div className="text-sm font-bold font-mono text-slate-900">
-                                  $
-                                  {(strategyMode === 'best_overall'
-                                    ? row.bestSingleLineTotal
-                                    : row.lineTotal
-                                  ).toFixed(2)}
+                                  {row.hasAnyVerifiedPrice ? (
+                                    `$${(strategyMode === 'best_overall'
+                                      ? row.bestSingleLineTotal
+                                      : row.lineTotal
+                                    ).toFixed(2)}`
+                                  ) : (
+                                    <span className="text-xs font-sans font-semibold text-amber-700">
+                                      No Price Set ($0.00)
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="text-[10px] font-mono text-emerald-700">
-                                  {row.savedVsHighest >= 0.05
+                                  {!row.hasAnyVerifiedPrice
+                                    ? 'Tap a store below to set price'
+                                    : row.savedVsHighest >= 0.05
                                     ? `Saves $${row.savedVsHighest.toFixed(2)}`
                                     : `${qty}x unit`}
                                 </div>
                               </div>
                             </div>
 
-                            {/* Store Prices Grid (Tap any store tile to edit price) */}
+                            {/* Store Prices Grid (2-Tap Inline Quick Edit Price per Store) */}
                             <div className="grid grid-cols-3 gap-1.5 text-xs font-mono">
                               {activeStoreIds.map((sId) => {
-                                const unitP = pricesByStore[sId];
-                                const totalP = unitP * qty;
-                                const isLowest = cheapestAutoStore === sId;
+                                const unitP = pricesByStore[sId] || 0;
+                                const hasPrice = toCents(unitP) > 0;
+                                const totalP = fromCents(calcLineTotalCents(unitP, qty));
+                                const isLowest = hasPrice && cheapestAutoStore === sId;
+                                const isQuickEditing =
+                                  quickEditCell?.itemId === item.id &&
+                                  quickEditCell?.storeId === sId;
+
+                                if (isQuickEditing) {
+                                  return (
+                                    <div
+                                      key={sId}
+                                      className="p-1.5 rounded-lg border-2 border-emerald-600 bg-white shadow-sm flex flex-col gap-1"
+                                    >
+                                      <div className="font-sans text-[10px] font-semibold text-emerald-800 truncate">
+                                        {getStoreMeta(sId).shortName} $/ea
+                                      </div>
+                                      <div className="flex items-center gap-1">
+                                        <input
+                                          type="number"
+                                          step="0.01"
+                                          min="0"
+                                          autoFocus
+                                          value={quickEditCell.value}
+                                          onChange={(e) =>
+                                            setQuickEditCell({
+                                              itemId: item.id,
+                                              storeId: sId,
+                                              value: e.target.value,
+                                            })
+                                          }
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                              saveQuickCellPrice(
+                                                item.id,
+                                                sId,
+                                                quickEditCell.value
+                                              );
+                                            } else if (e.key === 'Escape') {
+                                              setQuickEditCell(null);
+                                            }
+                                          }}
+                                          placeholder="0.00"
+                                          className="w-full min-w-0 px-1.5 py-1 text-xs font-mono font-bold text-slate-900 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-emerald-600"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            saveQuickCellPrice(
+                                              item.id,
+                                              sId,
+                                              quickEditCell.value
+                                            )
+                                          }
+                                          title="Save exact price"
+                                          className="p-1 rounded bg-emerald-700 text-white hover:bg-emerald-800 shrink-0"
+                                        >
+                                          <Check className="w-3 h-3" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                }
+
                                 return (
                                   <button
                                     key={sId}
                                     type="button"
                                     onClick={() =>
-                                      startEditingRow({
-                                        item,
-                                        qty,
-                                        pinnedStore: row.pinnedStore,
-                                        checked,
+                                      setQuickEditCell({
+                                        itemId: item.id,
+                                        storeId: sId,
+                                        value: hasPrice ? unitP.toFixed(2) : '',
                                       })
                                     }
+                                    title="Quick Edit Price: Tap to set exact store price"
                                     className={`p-2 rounded-lg border text-left transition-colors ${
                                       isLowest
                                         ? 'bg-emerald-50/70 border-emerald-300 text-emerald-950 font-semibold'
-                                        : 'bg-slate-50 border-slate-200/80 text-slate-700'
+                                        : hasPrice
+                                        ? 'bg-slate-50 border-slate-200/80 text-slate-700'
+                                        : 'bg-amber-50/40 border-dashed border-amber-300/80 text-slate-500'
                                     }`}
                                   >
                                     <div className="font-sans text-[10px] text-slate-500 truncate flex items-center justify-between">
                                       <span className="truncate">{getStoreMeta(sId).shortName}</span>
-                                      {isLowest && (
+                                      {isLowest ? (
                                         <span className="text-emerald-700 font-bold">Low</span>
+                                      ) : (
+                                        <Pencil className="w-2.5 h-2.5 text-slate-400 shrink-0" />
                                       )}
                                     </div>
-                                    <div className="text-xs font-bold mt-0.5">
-                                      ${totalP.toFixed(2)}
-                                    </div>
-                                    <div className="text-[10px] text-slate-400">
-                                      ${unitP.toFixed(2)}/ea
-                                    </div>
+                                    {hasPrice ? (
+                                      <>
+                                        <div className="text-xs font-bold mt-0.5">
+                                          ${totalP.toFixed(2)}
+                                        </div>
+                                        <div className="text-[10px] text-slate-400">
+                                          ${unitP.toFixed(2)}/ea
+                                        </div>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <div className="text-[10px] font-sans font-semibold text-amber-800 mt-0.5 leading-tight">
+                                          No Price Set
+                                        </div>
+                                        <div className="text-[10px] text-slate-400">
+                                          $0.00 · Tap to set
+                                        </div>
+                                      </>
+                                    )}
                                   </button>
                                 );
                               })}
@@ -5152,52 +5341,151 @@ export default function App() {
                                 </div>
                               </td>
 
-                              {/* Store Columns (Tap any cell to edit exact shelf price) */}
+                              {/* Store Columns (2-Tap Inline Quick Edit Price per Store) */}
                               {activeStoreIds.map((sId) => {
-                                const unitP = pricesByStore[sId];
-                                const totalP = unitP * qty;
-                                const isLowest = cheapestAutoStore === sId;
+                                const unitP = pricesByStore[sId] || 0;
+                                const hasPrice = toCents(unitP) > 0;
+                                const totalP = fromCents(calcLineTotalCents(unitP, qty));
+                                const isLowest = hasPrice && cheapestAutoStore === sId;
                                 const promo = getStorePricingEntry(item, sId).promoLabel;
+                                const isQuickEditing =
+                                  quickEditCell?.itemId === item.id &&
+                                  quickEditCell?.storeId === sId;
+
+                                if (isQuickEditing) {
+                                  return (
+                                    <td
+                                      key={sId}
+                                      className="py-2 px-2 text-right font-mono tabular-nums bg-emerald-50/50"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <div className="inline-flex items-center justify-end gap-1">
+                                        <span className="text-xs text-slate-500">$</span>
+                                        <input
+                                          type="number"
+                                          step="0.01"
+                                          min="0"
+                                          autoFocus
+                                          value={quickEditCell.value}
+                                          onChange={(e) =>
+                                            setQuickEditCell({
+                                              itemId: item.id,
+                                              storeId: sId,
+                                              value: e.target.value,
+                                            })
+                                          }
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                              saveQuickCellPrice(
+                                                item.id,
+                                                sId,
+                                                quickEditCell.value
+                                              );
+                                            } else if (e.key === 'Escape') {
+                                              setQuickEditCell(null);
+                                            }
+                                          }}
+                                          placeholder="0.00"
+                                          className="w-16 px-1.5 py-1 text-xs font-mono font-bold text-right text-slate-900 bg-white border border-emerald-600 rounded focus:outline-none"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            saveQuickCellPrice(
+                                              item.id,
+                                              sId,
+                                              quickEditCell.value
+                                            )
+                                          }
+                                          title="Save exact price"
+                                          className="p-1 rounded bg-emerald-700 text-white hover:bg-emerald-800 cursor-pointer"
+                                        >
+                                          <Check className="w-3 h-3" />
+                                        </button>
+                                      </div>
+                                      <div className="text-[10px] font-sans text-emerald-800 mt-0.5">
+                                        Unit price (/ea)
+                                      </div>
+                                    </td>
+                                  );
+                                }
 
                                 return (
                                   <td
                                     key={sId}
                                     onClick={() =>
-                                      startEditingRow({
-                                        item,
-                                        qty,
-                                        pinnedStore: row.pinnedStore,
-                                        checked,
+                                      setQuickEditCell({
+                                        itemId: item.id,
+                                        storeId: sId,
+                                        value: hasPrice ? unitP.toFixed(2) : '',
                                       })
                                     }
-                                    title="Click to edit shelf price"
-                                    className={`py-3 px-3 text-right font-mono tabular-nums cursor-pointer hover:bg-slate-100/80 transition-colors ${
+                                    title="Quick Edit Price: Click to set exact store price"
+                                    className={`py-3 px-3 text-right font-mono tabular-nums cursor-pointer hover:bg-slate-100/80 transition-colors group ${
                                       isLowest
                                         ? 'text-emerald-700 font-semibold bg-emerald-50/30'
-                                        : 'text-slate-700'
+                                        : hasPrice
+                                        ? 'text-slate-700'
+                                        : 'text-slate-400'
                                     }`}
                                   >
-                                    <div>${totalP.toFixed(2)}</div>
-                                    <div className="text-[11px] text-slate-400">
-                                      ${unitP.toFixed(2)}/ea
-                                      {promo ? ` · ${promo}` : ''}
-                                    </div>
+                                    {hasPrice ? (
+                                      <>
+                                        <div className="flex items-center justify-end gap-1">
+                                          <span>${totalP.toFixed(2)}</span>
+                                          <Pencil className="w-3 h-3 text-slate-300 opacity-0 group-hover:opacity-100 transition-opacity" />
+                                        </div>
+                                        <div className="text-[11px] text-slate-400">
+                                          ${unitP.toFixed(2)}/ea
+                                          {promo ? ` · ${promo}` : ''}
+                                        </div>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <div className="text-[11px] font-sans font-semibold text-amber-700 flex items-center justify-end gap-1">
+                                          <span>No Price Set</span>
+                                          <Pencil className="w-3 h-3 text-amber-600/70" />
+                                        </div>
+                                        <div className="text-[11px] text-slate-400">
+                                          $0.00 · Quick Edit
+                                        </div>
+                                      </>
+                                    )}
                                   </td>
                                 );
                               })}
 
                               {/* Active Strategy Selection Column */}
                               <td className="py-3 px-3 text-right">
-                                {strategyMode === 'best_overall' ? (
-                                  <div className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
-                                    $
-                                    {(
-                                      pricesByStore[bestOverallStoreId] * qty
-                                    ).toFixed(2)}
-                                    <div className="text-[11px] font-sans font-normal text-slate-500">
-                                      at {getStoreMeta(bestOverallStoreId).shortName}
+                                {!row.hasAnyVerifiedPrice ? (
+                                  <div className="text-xs font-sans font-semibold text-amber-700">
+                                    No Price Set ($0.00)
+                                    <div className="text-[11px] font-normal text-slate-400">
+                                      Excluded until entered
                                     </div>
                                   </div>
+                                ) : strategyMode === 'best_overall' ? (
+                                  toCents(pricesByStore[bestOverallStoreId] || 0) > 0 ? (
+                                    <div className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                                      $
+                                      {fromCents(
+                                        calcLineTotalCents(
+                                          pricesByStore[bestOverallStoreId] || 0,
+                                          qty
+                                        )
+                                      ).toFixed(2)}
+                                      <div className="text-[11px] font-sans font-normal text-slate-500">
+                                        at {getStoreMeta(bestOverallStoreId).shortName}
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div className="text-xs font-sans font-semibold text-amber-700">
+                                      No Price Set ($0.00)
+                                      <div className="text-[11px] font-normal text-slate-400">
+                                        at {getStoreMeta(bestOverallStoreId).shortName}
+                                      </div>
+                                    </div>
+                                  )
                                 ) : (
                                   <div className="flex flex-col items-end gap-1">
                                     <select
@@ -5213,12 +5501,27 @@ export default function App() {
                                     >
                                       <option value="auto">
                                         Auto ({getStoreMeta(cheapestAutoStore).shortName}{' '}
-                                        ${(pricesByStore[cheapestAutoStore] * qty).toFixed(2)})
+                                        $
+                                        {fromCents(
+                                          calcLineTotalCents(
+                                            pricesByStore[cheapestAutoStore] || 0,
+                                            qty
+                                          )
+                                        ).toFixed(2)}
+                                        )
                                       </option>
                                       {activeStoreIds.map((sId) => (
                                         <option key={sId} value={sId}>
-                                          Pin {getStoreMeta(sId).shortName} ($
-                                          {(pricesByStore[sId] * qty).toFixed(2)})
+                                          Pin {getStoreMeta(sId).shortName} (
+                                          {toCents(pricesByStore[sId] || 0) > 0
+                                            ? `$${fromCents(
+                                                calcLineTotalCents(
+                                                  pricesByStore[sId] || 0,
+                                                  qty
+                                                )
+                                              ).toFixed(2)}`
+                                            : 'No Price Set $0.00'}
+                                          )
                                         </option>
                                       ))}
                                     </select>
@@ -5896,7 +6199,13 @@ export default function App() {
                     shortName: getStoreMeta(sId).shortName,
                     price: getEffectiveUnitPrice(item, sId),
                   }));
-                  const minP = Math.min(...storePrices.map((sp) => sp.price));
+                  const verifiedStorePrices = storePrices.filter(
+                    (sp) => toCents(sp.price) > 0
+                  );
+                  const minP =
+                    verifiedStorePrices.length > 0
+                      ? Math.min(...verifiedStorePrices.map((sp) => sp.price))
+                      : 0;
                   const pkg = parseCatalogUnitString(item.unit, item.category);
                   const norm = normalizeShelfTagPrice({
                     totalPrice: minP,
@@ -5991,7 +6300,7 @@ export default function App() {
                             ? getStorePricingEntry(item, activeStoreIds[0] || 'walmart').storeBrandName
                             : item.name}
                         </h3>
-                        {norm.isValid && (
+                        {norm.isValid && toCents(minP) > 0 && (
                           <div className="text-xs font-mono text-slate-600 mt-1">
                             Normalized: <strong className="text-slate-900">{norm.formattedPrimary}</strong>
                             {norm.formattedPerPound ? ` (${norm.formattedPerPound})` : ''}
@@ -5999,21 +6308,101 @@ export default function App() {
                         )}
 
                         <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-3 gap-2 text-xs font-mono tabular-nums">
-                          {storePrices.map((sp) => (
-                            <div
-                              key={sp.storeId}
-                              className={`p-2 rounded-lg border ${
-                                sp.price === minP
-                                  ? 'bg-emerald-50/60 border-emerald-300 text-emerald-900 font-semibold'
-                                  : 'bg-slate-50 border-slate-200/70 text-slate-700'
-                              }`}
-                            >
-                              <div className="font-sans text-[11px] text-slate-500 truncate">
-                                {sp.shortName}
-                              </div>
-                              <div className="mt-0.5">${sp.price.toFixed(2)}</div>
-                            </div>
-                          ))}
+                          {storePrices.map((sp) => {
+                            const hasPrice = toCents(sp.price) > 0;
+                            const isQuickEditing =
+                              quickEditCell?.itemId === item.id &&
+                              quickEditCell?.storeId === sp.storeId;
+
+                            if (isQuickEditing) {
+                              return (
+                                <div
+                                  key={sp.storeId}
+                                  className="p-1.5 rounded-lg border-2 border-emerald-600 bg-white flex flex-col gap-1"
+                                >
+                                  <div className="font-sans text-[10px] font-semibold text-emerald-800 truncate">
+                                    {sp.shortName}
+                                  </div>
+                                  <div className="flex items-center gap-1">
+                                    <input
+                                      type="number"
+                                      step="0.01"
+                                      min="0"
+                                      autoFocus
+                                      value={quickEditCell.value}
+                                      onChange={(e) =>
+                                        setQuickEditCell({
+                                          itemId: item.id,
+                                          storeId: sp.storeId,
+                                          value: e.target.value,
+                                        })
+                                      }
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          saveQuickCellPrice(
+                                            item.id,
+                                            sp.storeId,
+                                            quickEditCell.value
+                                          );
+                                        } else if (e.key === 'Escape') {
+                                          setQuickEditCell(null);
+                                        }
+                                      }}
+                                      placeholder="0.00"
+                                      className="w-full min-w-0 px-1 py-0.5 text-xs font-mono font-bold text-slate-900 bg-slate-50 border border-slate-300 rounded focus:outline-none"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        saveQuickCellPrice(
+                                          item.id,
+                                          sp.storeId,
+                                          quickEditCell.value
+                                        )
+                                      }
+                                      className="p-1 rounded bg-emerald-700 text-white hover:bg-emerald-800 shrink-0"
+                                    >
+                                      <Check className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            }
+
+                            return (
+                              <button
+                                key={sp.storeId}
+                                type="button"
+                                onClick={() =>
+                                  setQuickEditCell({
+                                    itemId: item.id,
+                                    storeId: sp.storeId,
+                                    value: hasPrice ? sp.price.toFixed(2) : '',
+                                  })
+                                }
+                                title="Quick Edit Price: Tap to set exact price"
+                                className={`p-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                                  hasPrice && sp.price === minP
+                                    ? 'bg-emerald-50/60 border-emerald-300 text-emerald-900 font-semibold'
+                                    : hasPrice
+                                    ? 'bg-slate-50 border-slate-200/70 text-slate-700'
+                                    : 'bg-amber-50/40 border-dashed border-amber-300/70 text-slate-500'
+                                }`}
+                              >
+                                <div className="font-sans text-[11px] text-slate-500 truncate flex items-center justify-between">
+                                  <span className="truncate">{sp.shortName}</span>
+                                  <Pencil className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                                </div>
+                                {hasPrice ? (
+                                  <div className="mt-0.5">${sp.price.toFixed(2)}</div>
+                                ) : (
+                                  <div className="mt-0.5 text-[10px] font-sans font-semibold text-amber-800">
+                                    No Price Set ($0.00)
+                                  </div>
+                                )}
+                              </button>
+                            );
+                          })}
                         </div>
 
                         {/* Interactive 6-Month Price History Sparkline directly inside every Catalog Card */}
@@ -6029,7 +6418,13 @@ export default function App() {
 
                       <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
                         <span className="text-xs text-slate-500">
-                          Lowest: <strong className="font-mono text-slate-900">${minP.toFixed(2)}</strong>
+                          {toCents(minP) > 0 ? (
+                            <>
+                              Lowest: <strong className="font-mono text-slate-900">${minP.toFixed(2)}</strong>
+                            </>
+                          ) : (
+                            <span className="text-amber-700 font-medium">No Price Set ($0.00)</span>
+                          )}
                         </span>
 
                         {inCart ? (

@@ -1099,32 +1099,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '1 Gallon',
     essentialDefault: true,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 4.19,
-        loyaltyPrice: 3.79,
-        storeBrandName: 'Food City Fresh Whole Milk',
-        storeBrandPrice: 3.69,
-        promoLabel: 'ValuCard Price',
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 3.89,
-        loyaltyPrice: 3.59,
-        storeBrandName: 'Food Lion Whole Milk',
-        storeBrandPrice: 3.49,
-        promoLabel: 'MVP Price',
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 3.36,
-        loyaltyPrice: 3.36,
-        storeBrandName: 'Great Value Whole Milk',
-        storeBrandPrice: 3.36,
-        promoLabel: 'Everyday Low',
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'eggs-large-12ct',
@@ -1133,32 +1108,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '12 Count Dozen',
     essentialDefault: true,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 4.49,
-        loyaltyPrice: 3.99,
-        storeBrandName: 'Food City / Valu Time Large Eggs',
-        storeBrandPrice: 3.89,
-        promoLabel: 'ValuCard Price',
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 4.29,
-        loyaltyPrice: 3.89,
-        storeBrandName: 'Food Lion Grade A Large Eggs',
-        storeBrandPrice: 3.79,
-        promoLabel: 'MVP Hot Sale',
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 3.97,
-        loyaltyPrice: 3.97,
-        storeBrandName: 'Great Value Large White Eggs',
-        storeBrandPrice: 3.97,
-        promoLabel: 'Everyday Low',
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'ground-beef-80-20',
@@ -1167,32 +1117,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '1 lb Pack',
     essentialDefault: true,
     defaultQty: 2,
-    prices: {
-      food_city: {
-        basePrice: 6.49,
-        loyaltyPrice: 4.99,
-        storeBrandName: 'Certified Angus Beef 80/20',
-        storeBrandPrice: 4.99,
-        promoLabel: 'ValuCard Butcher Cut',
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 6.29,
-        loyaltyPrice: 5.29,
-        storeBrandName: 'Food Lion 80/20 Ground Chuck',
-        storeBrandPrice: 5.19,
-        promoLabel: 'MVP Butcher',
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 5.64,
-        loyaltyPrice: 5.64,
-        storeBrandName: 'All Natural 80/20 Ground Chuck',
-        storeBrandPrice: 5.34,
-        promoLabel: 'Everyday Low',
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'chicken-breast-boneless',
@@ -1201,32 +1126,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '1 lb (Family Pack)',
     essentialDefault: true,
     defaultQty: 2,
-    prices: {
-      food_city: {
-        basePrice: 4.29,
-        loyaltyPrice: 3.29,
-        storeBrandName: 'Harvest Club Fresh Chicken',
-        storeBrandPrice: 3.29,
-        promoLabel: 'ValuCard Family Pack',
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 3.99,
-        loyaltyPrice: 2.99,
-        storeBrandName: 'Food Lion Family Pack Chicken',
-        storeBrandPrice: 2.99,
-        promoLabel: 'MVP Weekly Star',
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 3.48,
-        loyaltyPrice: 3.48,
-        storeBrandName: 'Sanderson Farms / Tray Pack',
-        storeBrandPrice: 3.24,
-        promoLabel: 'Everyday Low',
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'bread-honey-wheat',
@@ -1235,32 +1135,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '20 oz Loaf',
     essentialDefault: true,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 4.19,
-        loyaltyPrice: 3.49,
-        storeBrandName: 'Valu Time / Kern’s Wheat Bread',
-        storeBrandPrice: 2.19,
-        promoLabel: 'ValuCard Price',
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 3.99,
-        loyaltyPrice: 3.29,
-        storeBrandName: 'Food Lion Honey Wheat Bread',
-        storeBrandPrice: 1.99,
-        promoLabel: 'MVP Low Price',
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 3.48,
-        loyaltyPrice: 3.48,
-        storeBrandName: 'Great Value Honey Wheat',
-        storeBrandPrice: 1.48,
-        promoLabel: 'Everyday Low',
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'bananas-fresh',
@@ -1269,32 +1144,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '2 lb Bunch (~5-6 ct)',
     essentialDefault: true,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 1.38,
-        loyaltyPrice: 1.28,
-        storeBrandName: 'Harvest Club Fresh Bananas',
-        storeBrandPrice: 1.28,
-        promoLabel: '$0.64/lb',
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 1.28,
-        loyaltyPrice: 1.18,
-        storeBrandName: 'Fresh Produce Bananas',
-        storeBrandPrice: 1.18,
-        promoLabel: '$0.59/lb MVP',
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 1.08,
-        loyaltyPrice: 1.08,
-        storeBrandName: 'Fresh Yellow Bananas',
-        storeBrandPrice: 1.08,
-        promoLabel: '$0.54/lb',
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'strawberries-1lb',
@@ -1303,32 +1153,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '16 oz (1 lb) Clamshell',
     essentialDefault: false,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 4.29,
-        loyaltyPrice: 2.99,
-        storeBrandName: 'Driscoll’s / Harvest Club',
-        storeBrandPrice: 2.99,
-        promoLabel: 'ValuCard Produce Pick',
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 3.99,
-        loyaltyPrice: 2.99,
-        storeBrandName: 'Nature’s Promise / Fresh',
-        storeBrandPrice: 2.99,
-        promoLabel: 'MVP Produce Sale',
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 2.97,
-        loyaltyPrice: 2.97,
-        storeBrandName: 'Fresh Strawberries 1 lb',
-        storeBrandPrice: 2.97,
-        promoLabel: 'Everyday Low',
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'avocados-bag',
@@ -1337,30 +1162,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '4 Count Bag',
     essentialDefault: false,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 4.69,
-        loyaltyPrice: 3.99,
-        storeBrandName: 'Harvest Club Avocados 4ct',
-        storeBrandPrice: 3.99,
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 4.29,
-        loyaltyPrice: 3.49,
-        storeBrandName: 'Food Lion 4ct Avocados',
-        storeBrandPrice: 3.49,
-        promoLabel: 'MVP Save $0.80',
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 3.47,
-        loyaltyPrice: 3.47,
-        storeBrandName: 'Fresh Hass Avocados 4ct',
-        storeBrandPrice: 3.47,
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'cheddar-shredded-8oz',
@@ -1369,32 +1171,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '8 oz Bag',
     essentialDefault: true,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 3.99,
-        loyaltyPrice: 2.99,
-        storeBrandName: 'Crav’n Flavor Shredded Cheddar',
-        storeBrandPrice: 2.39,
-        promoLabel: 'ValuCard Deal',
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 3.69,
-        loyaltyPrice: 2.79,
-        storeBrandName: 'Food Lion Sharp Cheddar 8oz',
-        storeBrandPrice: 2.29,
-        promoLabel: 'MVP Dairy Deal',
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 2.98,
-        loyaltyPrice: 2.98,
-        storeBrandName: 'Great Value Shredded Cheddar',
-        storeBrandPrice: 2.24,
-        promoLabel: 'Everyday Low',
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'butter-salted-1lb',
@@ -1403,30 +1180,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '16 oz (4 Sticks)',
     essentialDefault: false,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 5.79,
-        loyaltyPrice: 4.79,
-        storeBrandName: 'Food City Creamery Butter',
-        storeBrandPrice: 4.19,
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 5.49,
-        loyaltyPrice: 4.49,
-        storeBrandName: 'Food Lion Salted Butter',
-        storeBrandPrice: 3.99,
-        promoLabel: 'MVP Low Price',
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 4.98,
-        loyaltyPrice: 4.98,
-        storeBrandName: 'Great Value Sweet Cream Butter',
-        storeBrandPrice: 3.98,
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'pasta-spaghetti-16oz',
@@ -1435,30 +1189,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '16 oz Box',
     essentialDefault: true,
     defaultQty: 2,
-    prices: {
-      food_city: {
-        basePrice: 2.29,
-        loyaltyPrice: 1.79,
-        storeBrandName: 'Valu Time / Crav’n Spaghetti',
-        storeBrandPrice: 1.25,
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 2.19,
-        loyaltyPrice: 1.69,
-        storeBrandName: 'Food Lion Spaghetti 16oz',
-        storeBrandPrice: 1.19,
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 1.84,
-        loyaltyPrice: 1.84,
-        storeBrandName: 'Great Value Spaghetti 16oz',
-        storeBrandPrice: 0.98,
-        promoLabel: 'Everyday Low',
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'marinara-pasta-sauce',
@@ -1467,30 +1198,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '24 oz Jar',
     essentialDefault: true,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 3.29,
-        loyaltyPrice: 2.49,
-        storeBrandName: 'Crav’n Flavor Pasta Sauce',
-        storeBrandPrice: 1.99,
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 2.99,
-        loyaltyPrice: 2.39,
-        storeBrandName: 'Food Lion Marinara Sauce',
-        storeBrandPrice: 1.89,
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 2.48,
-        loyaltyPrice: 2.48,
-        storeBrandName: 'Great Value Marinara 24oz',
-        storeBrandPrice: 1.68,
-        promoLabel: 'Everyday Low',
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'cereal-honey-nut-oats',
@@ -1499,31 +1207,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '15.4 oz Family Size',
     essentialDefault: false,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 5.79,
-        loyaltyPrice: 3.99,
-        storeBrandName: 'Crav’n Flavor Honey Nut Oats',
-        storeBrandPrice: 2.69,
-        promoLabel: 'ValuCard Deal',
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 5.49,
-        loyaltyPrice: 3.99,
-        storeBrandName: 'Food Lion Toasted Oats',
-        storeBrandPrice: 2.49,
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 4.93,
-        loyaltyPrice: 4.93,
-        storeBrandName: 'Great Value Honey Nut Oats',
-        storeBrandPrice: 2.28,
-        promoLabel: 'Best Pantry Value',
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'peanut-butter-creamy',
@@ -1532,29 +1216,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '16 oz Jar',
     essentialDefault: false,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 3.69,
-        loyaltyPrice: 2.89,
-        storeBrandName: 'Valu Time Creamy PB',
-        storeBrandPrice: 2.19,
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 3.49,
-        loyaltyPrice: 2.79,
-        storeBrandName: 'Food Lion Creamy PB',
-        storeBrandPrice: 2.09,
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 2.98,
-        loyaltyPrice: 2.98,
-        storeBrandName: 'Great Value Creamy PB',
-        storeBrandPrice: 1.94,
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'coffee-arabica-12oz',
@@ -1563,30 +1225,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '12 oz Bag',
     essentialDefault: false,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 8.49,
-        loyaltyPrice: 6.79,
-        storeBrandName: 'Wide Awake Coffee Co. 12oz',
-        storeBrandPrice: 5.29,
-        promoLabel: 'ValuCard Save $1.70',
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 7.99,
-        loyaltyPrice: 6.49,
-        storeBrandName: 'Food Lion Classic Roast',
-        storeBrandPrice: 4.99,
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 6.97,
-        loyaltyPrice: 6.97,
-        storeBrandName: 'Great Value Classic Roast',
-        storeBrandPrice: 4.78,
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'sparkling-water-12pk',
@@ -1595,30 +1234,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '12 Pack (12 fl oz)',
     essentialDefault: false,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 6.29,
-        loyaltyPrice: 4.99,
-        storeBrandName: 'Claro Sparkling Water 12pk',
-        storeBrandPrice: 4.19,
-        promoLabel: 'ValuCard Deal',
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 5.99,
-        loyaltyPrice: 4.99,
-        storeBrandName: 'Food Lion Seltzer 12pk',
-        storeBrandPrice: 3.99,
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 5.48,
-        loyaltyPrice: 5.48,
-        storeBrandName: 'Clear American / GV 12pk',
-        storeBrandPrice: 3.98,
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'frozen-pizza-rising',
@@ -1627,30 +1243,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '27.5 oz Box',
     essentialDefault: false,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 7.99,
-        loyaltyPrice: 5.99,
-        storeBrandName: 'Crav’n Flavor Rising Crust',
-        storeBrandPrice: 4.79,
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 7.49,
-        loyaltyPrice: 5.99,
-        storeBrandName: 'Food Lion Rising Crust',
-        storeBrandPrice: 4.69,
-        promoLabel: 'MVP Frozen Deal',
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 6.47,
-        loyaltyPrice: 6.47,
-        storeBrandName: 'Great Value Rising Crust',
-        storeBrandPrice: 4.48,
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'paper-towels-6pk',
@@ -1659,30 +1252,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '6 Double Rolls',
     essentialDefault: false,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 11.49,
-        loyaltyPrice: 9.49,
-        storeBrandName: 'Simply Done Paper Towels 6pk',
-        storeBrandPrice: 7.49,
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 10.99,
-        loyaltyPrice: 8.99,
-        storeBrandName: 'Food Lion Ultra Strong 6pk',
-        storeBrandPrice: 7.29,
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 9.97,
-        loyaltyPrice: 9.97,
-        storeBrandName: 'Great Value Ultra Strong 6pk',
-        storeBrandPrice: 6.97,
-        promoLabel: 'Everyday Bulk Save',
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'bacon-hickory-16oz',
@@ -1691,32 +1261,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '16 oz Pack',
     essentialDefault: false,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 7.49,
-        loyaltyPrice: 5.49,
-        storeBrandName: 'Food City Hickory Bacon 16oz',
-        storeBrandPrice: 4.99,
-        promoLabel: 'ValuCard Special',
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 6.99,
-        loyaltyPrice: 5.29,
-        storeBrandName: 'Food Lion Hardwood Bacon 16oz',
-        storeBrandPrice: 4.79,
-        promoLabel: 'MVP Price',
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 5.98,
-        loyaltyPrice: 5.98,
-        storeBrandName: 'Great Value Hickory Bacon 16oz',
-        storeBrandPrice: 4.68,
-        promoLabel: 'Everyday Low',
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'potatoes-russet-5lb',
@@ -1725,31 +1270,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '5 lb Bag',
     essentialDefault: false,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 4.49,
-        loyaltyPrice: 3.49,
-        storeBrandName: 'Harvest Club Russet Potatoes 5lb',
-        storeBrandPrice: 3.49,
-        promoLabel: 'ValuCard Produce',
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 4.29,
-        loyaltyPrice: 3.29,
-        storeBrandName: 'Food Lion Russet Potatoes 5lb',
-        storeBrandPrice: 3.29,
-        promoLabel: 'MVP Produce',
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 3.47,
-        loyaltyPrice: 3.47,
-        storeBrandName: 'Fresh Idaho Russets 5lb',
-        storeBrandPrice: 3.47,
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'apples-honeycrisp-3lb',
@@ -1758,29 +1279,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '3 lb Bag',
     essentialDefault: false,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 5.49,
-        loyaltyPrice: 3.99,
-        storeBrandName: 'Harvest Club Apples 3lb',
-        storeBrandPrice: 3.99,
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 4.99,
-        loyaltyPrice: 3.99,
-        storeBrandName: 'Food Lion Bagged Apples 3lb',
-        storeBrandPrice: 3.99,
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 3.97,
-        loyaltyPrice: 3.97,
-        storeBrandName: 'Fresh Gala Apples 3lb Bag',
-        storeBrandPrice: 3.97,
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'soda-cola-12pk',
@@ -1789,31 +1288,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '12 Pack (12 fl oz)',
     essentialDefault: false,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 9.49,
-        loyaltyPrice: 6.99,
-        storeBrandName: 'Crav’n / Food City Cola 12pk',
-        storeBrandPrice: 4.29,
-        promoLabel: 'ValuCard 12pk Deal',
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 9.29,
-        loyaltyPrice: 6.99,
-        storeBrandName: 'Food Lion Cola 12pk',
-        storeBrandPrice: 4.19,
-        promoLabel: 'MVP 12pk Sale',
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 7.48,
-        loyaltyPrice: 7.48,
-        storeBrandName: 'Sam’s Cola 12pk',
-        storeBrandPrice: 4.28,
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'water-purified-24pk',
@@ -1822,29 +1297,7 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '24 Pack (16.9 fl oz)',
     essentialDefault: false,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 5.49,
-        loyaltyPrice: 3.99,
-        storeBrandName: 'Food City Purified Water 24pk',
-        storeBrandPrice: 3.69,
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 4.99,
-        loyaltyPrice: 3.99,
-        storeBrandName: 'Food Lion Purified Water 24pk',
-        storeBrandPrice: 3.59,
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 3.98,
-        loyaltyPrice: 3.98,
-        storeBrandName: 'Great Value Purified Water 24pk',
-        storeBrandPrice: 3.64,
-        inStock: true,
-      },
-    },
+    prices: {},
   },
   {
     id: 'potato-chips-family',
@@ -1853,33 +1306,15 @@ export const GROCERY_CATALOG: GroceryCatalogItem[] = [
     unit: '8 oz Bag',
     essentialDefault: false,
     defaultQty: 1,
-    prices: {
-      food_city: {
-        basePrice: 4.79,
-        loyaltyPrice: 3.49,
-        storeBrandName: 'Crav’n Flavor Potato Chips',
-        storeBrandPrice: 2.29,
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: 4.59,
-        loyaltyPrice: 3.29,
-        storeBrandName: 'Food Lion Classic Chips',
-        storeBrandPrice: 2.19,
-        inStock: true,
-      },
-      walmart: {
-        basePrice: 3.98,
-        loyaltyPrice: 3.98,
-        storeBrandName: 'Great Value Classic Chips',
-        storeBrandPrice: 1.98,
-        inStock: true,
-      },
-    },
+    prices: {},
   },
 ];
 
-// Smart offline & instant grocery item price estimator based on real 2025/2026 retail pricing at Food City, Food Lion, and Walmart
+/**
+ * Creates a clean grocery item entry with ZERO guessed or hardcoded prices.
+ * All store prices remain empty (`prices: {}`) until the user explicitly enters
+ * or scans a verified price for a store.
+ */
 export function estimateRealisticItemPrices(
   rawName: string,
   unit = '1 Unit',
@@ -1887,163 +1322,57 @@ export function estimateRealisticItemPrices(
 ): GroceryCatalogItem {
   const lower = rawName.toLowerCase().trim();
 
-  // Check if it closely matches a catalog item first
+  // Check if it closely matches a catalog item for category/unit metadata only (never prices)
   const catalogMatch = GROCERY_CATALOG.find(
     (item) =>
       item.name.toLowerCase() === lower ||
       lower.includes(item.name.toLowerCase()) ||
       item.id.replace(/-/g, ' ') === lower
   );
-  if (catalogMatch) {
-    return {
-      ...catalogMatch,
-      id: `custom-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      name: rawName,
-      unit: unit !== '1 Unit' ? unit : catalogMatch.unit,
-    };
-  }
 
-  // Keyword-driven 2025/2026 retail pricing rules: [walmartBase, foodLionMvp, foodCityValuCard, storeBrandRatio, inferredCategory, inferredUnit]
-  const keywordPricingRules: Array<{
+  // Infer category and unit if not explicitly provided
+  const categoryRules: Array<{
     keywords: string[];
-    wm: number;
-    fl: number;
-    fc: number;
-    sbRatio: number;
     cat: GroceryCatalogItem['category'];
     defaultUnit: string;
   }> = [
-    { keywords: ['ribeye', 'sirloin', 'ny strip', 't-bone', 'steak'], wm: 11.97, fl: 10.99, fc: 10.49, sbRatio: 0.95, cat: 'Meat & Seafood', defaultUnit: '1 lb' },
-    { keywords: ['roast', 'chuck roast', 'brisket'], wm: 7.97, fl: 7.49, fc: 6.99, sbRatio: 0.95, cat: 'Meat & Seafood', defaultUnit: '1 lb' },
-    { keywords: ['salmon', 'shrimp', 'tilapia', 'cod', 'fish', 'seafood'], wm: 8.97, fl: 8.99, fc: 9.49, sbRatio: 0.9, cat: 'Meat & Seafood', defaultUnit: '1 lb Bag' },
-    { keywords: ['ground beef', 'hamburger', 'ground chuck', 'beef'], wm: 5.64, fl: 5.29, fc: 4.99, sbRatio: 0.95, cat: 'Meat & Seafood', defaultUnit: '1 lb' },
-    { keywords: ['bacon', 'sausage', 'bratwurst', 'chorizo'], wm: 5.98, fl: 5.29, fc: 5.49, sbRatio: 0.8, cat: 'Meat & Seafood', defaultUnit: '16 oz Pack' },
-    { keywords: ['pork chop', 'pork loin', 'pork tenderloin', 'pork'], wm: 3.97, fl: 3.49, fc: 3.29, sbRatio: 0.95, cat: 'Meat & Seafood', defaultUnit: '1 lb' },
-    { keywords: ['chicken breast', 'chicken thigh', 'chicken wings', 'drumsticks', 'chicken', 'turkey'], wm: 3.48, fl: 2.99, fc: 3.29, sbRatio: 0.93, cat: 'Meat & Seafood', defaultUnit: '1 lb' },
-    { keywords: ['deli', 'lunch meat', 'sliced turkey', 'sliced ham', 'bologna', 'hot dog'], wm: 4.48, fl: 4.29, fc: 4.49, sbRatio: 0.78, cat: 'Meat & Seafood', defaultUnit: '9 oz Tub' },
-    { keywords: ['eggs', 'egg', 'dozen eggs'], wm: 3.97, fl: 3.89, fc: 3.99, sbRatio: 0.97, cat: 'Dairy & Eggs', defaultUnit: '12 Count' },
-    { keywords: ['almond milk', 'oat milk', 'soy milk', 'lactose free'], wm: 3.48, fl: 3.69, fc: 3.79, sbRatio: 0.78, cat: 'Dairy & Eggs', defaultUnit: '64 fl oz' },
-    { keywords: ['milk', 'whole milk', '2% milk', 'skim milk', 'chocolate milk'], wm: 3.36, fl: 3.59, fc: 3.79, sbRatio: 0.96, cat: 'Dairy & Eggs', defaultUnit: '1 Gallon' },
-    { keywords: ['butter', 'margarine'], wm: 4.98, fl: 4.49, fc: 4.79, sbRatio: 0.8, cat: 'Dairy & Eggs', defaultUnit: '16 oz' },
-    { keywords: ['creamer', 'half and half', 'heavy cream', 'whipping cream'], wm: 3.98, fl: 3.99, fc: 4.29, sbRatio: 0.76, cat: 'Dairy & Eggs', defaultUnit: '32 fl oz' },
-    { keywords: ['yogurt', 'greek yogurt'], wm: 4.48, fl: 4.49, fc: 4.79, sbRatio: 0.78, cat: 'Dairy & Eggs', defaultUnit: '32 oz Tub' },
-    { keywords: ['sour cream', 'cottage cheese', 'cream cheese'], wm: 2.48, fl: 2.49, fc: 2.69, sbRatio: 0.78, cat: 'Dairy & Eggs', defaultUnit: '16 oz' },
-    { keywords: ['cheese', 'cheddar', 'mozzarella', 'provolone', 'american cheese', 'parmesan'], wm: 2.98, fl: 2.79, fc: 2.99, sbRatio: 0.75, cat: 'Dairy & Eggs', defaultUnit: '8 oz' },
-    { keywords: ['banana', 'bananas'], wm: 1.08, fl: 1.18, fc: 1.28, sbRatio: 1.0, cat: 'Produce', defaultUnit: '2 lb Bunch' },
-    { keywords: ['strawberry', 'strawberries', 'blueberry', 'blueberries', 'raspberries', 'blackberries', 'berries', 'grapes'], wm: 2.97, fl: 2.99, fc: 2.99, sbRatio: 1.0, cat: 'Produce', defaultUnit: '16 oz' },
-    { keywords: ['apple', 'apples', 'oranges', 'mandarins', 'clementines', 'peaches'], wm: 3.97, fl: 3.99, fc: 3.99, sbRatio: 1.0, cat: 'Produce', defaultUnit: '3 lb Bag' },
-    { keywords: ['potato', 'potatoes', 'russet', 'sweet potato'], wm: 3.47, fl: 3.29, fc: 3.49, sbRatio: 1.0, cat: 'Produce', defaultUnit: '5 lb Bag' },
-    { keywords: ['onion', 'onions', 'garlic', 'bell pepper', 'peppers', 'tomato', 'tomatoes', 'avocado', 'avocados'], wm: 2.98, fl: 2.99, fc: 3.19, sbRatio: 1.0, cat: 'Produce', defaultUnit: '1 Bag / Pack' },
-    { keywords: ['lettuce', 'spinach', 'salad', 'romaine', 'broccoli', 'carrots', 'celery', 'cucumber', 'zucchini', 'mushrooms'], wm: 2.28, fl: 2.29, fc: 2.49, sbRatio: 0.92, cat: 'Produce', defaultUnit: '1 Pack' },
-    { keywords: ['bread', 'loaf', 'buns', 'rolls', 'bagels', 'tortillas', 'muffins', 'croissants'], wm: 3.48, fl: 3.29, fc: 3.49, sbRatio: 0.52, cat: 'Bakery', defaultUnit: '20 oz' },
-    { keywords: ['pasta', 'spaghetti', 'penne', 'macaroni', 'noodles', 'ramen'], wm: 1.84, fl: 1.69, fc: 1.79, sbRatio: 0.55, cat: 'Pantry', defaultUnit: '16 oz' },
-    { keywords: ['rice', 'beans', 'black beans', 'pinto beans', 'lentils'], wm: 1.98, fl: 1.99, fc: 2.19, sbRatio: 0.72, cat: 'Pantry', defaultUnit: '32 oz' },
-    { keywords: ['soup', 'broth', 'canned tomatoes', 'canned corn', 'canned green beans', 'tuna'], wm: 1.78, fl: 1.69, fc: 1.79, sbRatio: 0.68, cat: 'Pantry', defaultUnit: '14.5 oz Can' },
-    { keywords: ['sauce', 'marinara', 'salsa', 'ketchup', 'mustard', 'mayo', 'mayonnaise', 'ranch', 'dressing', 'bbq sauce'], wm: 2.98, fl: 2.99, fc: 3.29, sbRatio: 0.68, cat: 'Pantry', defaultUnit: '24 oz' },
-    { keywords: ['cereal', 'oatmeal', 'oats', 'granola', 'pancake', 'syrup', 'pop-tarts'], wm: 4.48, fl: 3.99, fc: 3.99, sbRatio: 0.52, cat: 'Pantry', defaultUnit: '15 oz Box' },
-    { keywords: ['peanut butter', 'jelly', 'jam', 'honey', 'nutella'], wm: 2.98, fl: 2.79, fc: 2.89, sbRatio: 0.68, cat: 'Pantry', defaultUnit: '16 oz Jar' },
-    { keywords: ['olive oil', 'vegetable oil', 'canola oil', 'cooking oil'], wm: 6.97, fl: 7.49, fc: 7.79, sbRatio: 0.78, cat: 'Pantry', defaultUnit: '48 fl oz' },
-    { keywords: ['flour', 'sugar', 'brown sugar', 'salt', 'pepper', 'spices', 'seasoning', 'baking'], wm: 3.24, fl: 3.29, fc: 3.49, sbRatio: 0.7, cat: 'Pantry', defaultUnit: '4 lb / Jar' },
-    { keywords: ['chips', 'doritos', 'lays', 'pretzels', 'popcorn', 'crackers', 'cookies', 'oreos', 'snacks'], wm: 3.98, fl: 3.49, fc: 3.49, sbRatio: 0.55, cat: 'Pantry', defaultUnit: '8 oz Bag' },
-    { keywords: ['coffee', 'k-cups', 'espresso', 'tea bags'], wm: 6.97, fl: 6.49, fc: 6.79, sbRatio: 0.7, cat: 'Beverages', defaultUnit: '12 oz' },
-    { keywords: ['soda', 'coke', 'coca-cola', 'pepsi', 'dr pepper', 'mountain dew', 'sprite', '12 pack', '12pk'], wm: 7.48, fl: 6.99, fc: 6.99, sbRatio: 0.58, cat: 'Beverages', defaultUnit: '12 Pack' },
-    { keywords: ['water', 'bottled water', 'spring water', 'sparkling water', 'seltzer'], wm: 3.98, fl: 3.99, fc: 3.99, sbRatio: 0.9, cat: 'Beverages', defaultUnit: '24 Pack' },
-    { keywords: ['juice', 'orange juice', 'apple juice', 'lemonade', 'sweet tea', 'gatorade', 'sports drink'], wm: 3.78, fl: 3.69, fc: 3.89, sbRatio: 0.74, cat: 'Beverages', defaultUnit: '52 fl oz' },
-    { keywords: ['pizza', 'frozen pizza', 'ice cream', 'frozenfries', 'french fries', 'tater tots', 'waffles', 'nuggets', 'frozen'], wm: 5.48, fl: 5.29, fc: 5.49, sbRatio: 0.72, cat: 'Frozen', defaultUnit: '1 Box' },
-    { keywords: ['toilet paper', 'bath tissue', 'paper towels', 'laundry detergent', 'tide', 'trash bags'], wm: 9.97, fl: 8.99, fc: 9.49, sbRatio: 0.7, cat: 'Household', defaultUnit: 'Family Pack' },
-    { keywords: ['dish soap', 'dawn', 'sponge', 'bleach', 'cleaner', 'wipes', 'foil', 'ziploc', 'bags', 'shampoo', 'toothpaste', 'soap'], wm: 3.97, fl: 4.19, fc: 4.29, sbRatio: 0.72, cat: 'Household', defaultUnit: '1 Pack' },
+    { keywords: ['ribeye', 'sirloin', 'steak', 'roast', 'brisket', 'salmon', 'shrimp', 'tilapia', 'cod', 'fish', 'seafood', 'ground beef', 'hamburger', 'beef', 'bacon', 'sausage', 'pork', 'chicken', 'turkey', 'deli', 'ham', 'hot dog'], cat: 'Meat & Seafood', defaultUnit: '1 lb' },
+    { keywords: ['eggs', 'egg', 'milk', 'butter', 'margarine', 'creamer', 'cream', 'yogurt', 'cheese', 'cheddar', 'mozzarella'], cat: 'Dairy & Eggs', defaultUnit: '1 Unit' },
+    { keywords: ['banana', 'strawberry', 'berries', 'grapes', 'apple', 'orange', 'peach', 'potato', 'onion', 'garlic', 'pepper', 'tomato', 'avocado', 'lettuce', 'spinach', 'salad', 'broccoli', 'carrot', 'celery', 'cucumber'], cat: 'Produce', defaultUnit: '1 lb' },
+    { keywords: ['bread', 'loaf', 'buns', 'rolls', 'bagels', 'tortillas', 'muffins', 'croissants'], cat: 'Bakery', defaultUnit: '20 oz Loaf' },
+    { keywords: ['coffee', 'tea', 'soda', 'coke', 'pepsi', 'sprite', 'water', 'seltzer', 'juice', 'lemonade', 'gatorade'], cat: 'Beverages', defaultUnit: '1 Pack' },
+    { keywords: ['pizza', 'ice cream', 'fries', 'tater tots', 'waffles', 'nuggets', 'frozen'], cat: 'Frozen', defaultUnit: '1 Box' },
+    { keywords: ['toilet paper', 'paper towels', 'detergent', 'tide', 'trash bags', 'dish soap', 'bleach', 'cleaner', 'wipes', 'foil', 'ziploc', 'shampoo', 'toothpaste', 'soap'], cat: 'Household', defaultUnit: '1 Pack' },
   ];
 
-  for (const rule of keywordPricingRules) {
-    if (rule.keywords.some((kw) => lower.includes(kw))) {
-      const wmBase = Number(rule.wm.toFixed(2));
-      const flLoyalty = Number(rule.fl.toFixed(2));
-      const fcLoyalty = Number(rule.fc.toFixed(2));
-      const flBase = Number((flLoyalty * 1.14).toFixed(2));
-      const fcBase = Number((fcLoyalty * 1.15).toFixed(2));
+  let resolvedCat: GroceryCatalogItem['category'] =
+    category !== 'Pantry'
+      ? category
+      : catalogMatch?.category || 'Pantry';
+  let resolvedUnit =
+    unit && unit !== '1 Unit'
+      ? unit
+      : catalogMatch?.unit || '1 Unit';
 
-      return {
-        id: `custom-${lower.replace(/[^a-z0-9]+/g, '-')}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        name: rawName,
-        category: category !== 'Pantry' ? category : rule.cat,
-        unit: unit && unit !== '1 Unit' ? unit : rule.defaultUnit,
-        prices: {
-          food_city: {
-            basePrice: fcBase,
-            loyaltyPrice: fcLoyalty,
-            storeBrandName: `Food City / Crav'n ${rawName}`,
-            storeBrandPrice: Number((fcLoyalty * rule.sbRatio).toFixed(2)),
-            promoLabel: 'ValuCard Price',
-            inStock: true,
-          },
-          food_lion: {
-            basePrice: flBase,
-            loyaltyPrice: flLoyalty,
-            storeBrandName: `Food Lion ${rawName}`,
-            storeBrandPrice: Number((flLoyalty * rule.sbRatio).toFixed(2)),
-            promoLabel: 'MVP Price',
-            inStock: true,
-          },
-          walmart: {
-            basePrice: wmBase,
-            loyaltyPrice: wmBase,
-            storeBrandName: `Great Value ${rawName}`,
-            storeBrandPrice: Number((wmBase * rule.sbRatio).toFixed(2)),
-            promoLabel: 'Everyday Low',
-            inStock: true,
-          },
-        },
-      };
+  if (category === 'Pantry' && !catalogMatch) {
+    for (const rule of categoryRules) {
+      if (rule.keywords.some((kw) => lower.includes(kw))) {
+        resolvedCat = rule.cat;
+        if (!unit || unit === '1 Unit') {
+          resolvedUnit = rule.defaultUnit;
+        }
+        break;
+      }
     }
   }
 
-  // Category-based sensible defaults (ending in .98 / .99 / .49)
-  const categoryDefaults: Record<
-    GroceryCatalogItem['category'],
-    { wm: number; fl: number; fc: number; sbRatio: number }
-  > = {
-    Produce: { wm: 2.48, fl: 2.49, fc: 2.69, sbRatio: 0.95 },
-    'Dairy & Eggs': { wm: 3.48, fl: 3.49, fc: 3.69, sbRatio: 0.82 },
-    'Meat & Seafood': { wm: 5.48, fl: 4.99, fc: 5.29, sbRatio: 0.92 },
-    Bakery: { wm: 3.28, fl: 3.29, fc: 3.49, sbRatio: 0.6 },
-    Pantry: { wm: 2.68, fl: 2.79, fc: 2.99, sbRatio: 0.7 },
-    Frozen: { wm: 4.48, fl: 4.49, fc: 4.79, sbRatio: 0.75 },
-    Beverages: { wm: 4.48, fl: 4.29, fc: 4.49, sbRatio: 0.72 },
-    Household: { wm: 5.97, fl: 6.29, fc: 6.49, sbRatio: 0.72 },
-  };
-
-  const def = categoryDefaults[category] || categoryDefaults.Pantry;
   return {
     id: `custom-${lower.replace(/[^a-z0-9]+/g, '-')}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-    name: rawName,
-    category,
-    unit: unit || '1 Unit',
-    prices: {
-      food_city: {
-        basePrice: Number((def.fc * 1.14).toFixed(2)),
-        loyaltyPrice: def.fc,
-        storeBrandName: `Food City ${rawName}`,
-        storeBrandPrice: Number((def.fc * def.sbRatio).toFixed(2)),
-        promoLabel: 'ValuCard Price',
-        inStock: true,
-      },
-      food_lion: {
-        basePrice: Number((def.fl * 1.14).toFixed(2)),
-        loyaltyPrice: def.fl,
-        storeBrandName: `Food Lion ${rawName}`,
-        storeBrandPrice: Number((def.fl * def.sbRatio).toFixed(2)),
-        promoLabel: 'MVP Price',
-        inStock: true,
-      },
-      walmart: {
-        basePrice: def.wm,
-        loyaltyPrice: def.wm,
-        storeBrandName: `Great Value ${rawName}`,
-        storeBrandPrice: Number((def.wm * def.sbRatio).toFixed(2)),
-        promoLabel: 'Everyday Low',
-        inStock: true,
-      },
-    },
+    name: rawName.trim() || 'Custom Grocery Item',
+    category: resolvedCat,
+    unit: resolvedUnit,
+    prices: {},
   };
 }
+
 

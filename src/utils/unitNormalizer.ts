@@ -89,8 +89,39 @@ export function formatUnitTypeShort(unitType: ShelfTagUnitType): string {
 }
 
 /**
+ * Integer-cent currency helpers to eliminate JavaScript floating-point rounding bugs (e.g. 0.1 + 0.2).
+ */
+export function toCents(price: number | string | null | undefined): number {
+  if (price === null || price === undefined || price === '') return 0;
+  const num = typeof price === 'number' ? price : parseFloat(String(price));
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.round(num * 100);
+}
+
+export function fromCents(cents: number): number {
+  if (!Number.isFinite(cents) || cents <= 0) return 0;
+  return Number((Math.round(cents) / 100).toFixed(2));
+}
+
+export function formatCents(cents: number): string {
+  return fromCents(cents).toFixed(2);
+}
+
+export function calcLineTotalCents(unitPriceDollars: number, qty: number): number {
+  const unitCents = toCents(unitPriceDollars);
+  const safeQty = Math.max(0, Math.round(qty || 0));
+  return unitCents * safeQty;
+}
+
+export function calcTaxCents(subtotalCents: number, taxRate: number): number {
+  if (subtotalCents <= 0 || !Number.isFinite(taxRate) || taxRate <= 0) return 0;
+  return Math.round(subtotalCents * taxRate);
+}
+
+/**
  * 100% deterministic TypeScript unit-price normalizer (zero AI math).
  * Normalizes solid weight to $/oz and $/lb, liquid volume to $/fl oz, and count to $/ea.
+ * Uses integer-cent input conversion (Math.round(price * 100) / 100) to avoid floating-point drift.
  */
 export function normalizeShelfTagPrice(input: {
   totalPrice: number | null | undefined;
@@ -98,17 +129,20 @@ export function normalizeShelfTagPrice(input: {
   unitAmount: number | null | undefined;
   unitType: ShelfTagUnitType | null | undefined;
 }): NormalizedUnitPriceResult {
-  const price = Number(input.totalPrice);
-  const qty = input.quantityCount !== null && input.quantityCount !== undefined && Number(input.quantityCount) > 0
-    ? Number(input.quantityCount)
-    : 1;
+  const priceCents = toCents(input.totalPrice);
+  const price = fromCents(priceCents);
+  const qty =
+    input.quantityCount !== null &&
+    input.quantityCount !== undefined &&
+    Number(input.quantityCount) > 0
+      ? Number(input.quantityCount)
+      : 1;
   const amount = Number(input.unitAmount);
   const uType: ShelfTagUnitType = input.unitType || 'oz';
   const family = getBenchmarkFamily(uType);
 
   if (
-    !Number.isFinite(price) ||
-    price <= 0 ||
+    priceCents <= 0 ||
     !Number.isFinite(qty) ||
     qty <= 0 ||
     !Number.isFinite(amount) ||
@@ -117,7 +151,7 @@ export function normalizeShelfTagPrice(input: {
     return {
       isValid: false,
       family,
-      totalPrice: Number.isFinite(price) && price > 0 ? price : 0,
+      totalPrice: price > 0 ? price : 0,
       quantityCount: qty > 0 ? qty : 1,
       unitAmount: Number.isFinite(amount) && amount > 0 ? amount : 0,
       unitType: uType,
@@ -137,7 +171,7 @@ export function normalizeShelfTagPrice(input: {
   if (family === 'solid_weight') {
     const factor = SOLID_WEIGHT_TO_OZ[uType as 'oz' | 'lb' | 'g' | 'kg'] || 1;
     const totalOz = rawTotalAmount * factor;
-    const pricePerOz = price / totalOz;
+    const pricePerOz = (priceCents / 100) / totalOz;
     const pricePerLb = pricePerOz * 16;
 
     const formattedOz =
@@ -172,7 +206,7 @@ export function normalizeShelfTagPrice(input: {
     const factor =
       LIQUID_VOLUME_TO_FL_OZ[uType as 'fl_oz' | 'ml' | 'l' | 'gal' | 'qt' | 'pt'] || 1;
     const totalFlOz = rawTotalAmount * factor;
-    const pricePerFlOz = price / totalFlOz;
+    const pricePerFlOz = (priceCents / 100) / totalFlOz;
 
     const formattedFlOz =
       pricePerFlOz < 0.1

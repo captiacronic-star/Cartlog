@@ -14,7 +14,108 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react';
-import { GroceryCatalogItem, StoreId } from '../data/groceryData';
+import { GroceryCatalogItem, StoreId, StorePricingEntry } from '../data/groceryData';
+import { toCents, fromCents } from '../utils/unitNormalizer';
+
+const ALLOWED_CATEGORIES: ReadonlySet<GroceryCatalogItem['category']> = new Set([
+  'Produce',
+  'Dairy & Eggs',
+  'Meat & Seafood',
+  'Pantry',
+  'Bakery',
+  'Frozen',
+  'Beverages',
+  'Household',
+]);
+
+function sanitizeImportedItemEntry(
+  rawEntry: unknown,
+  fallbackIndex: number
+): SavedCartItemEntry | null {
+  if (!rawEntry || typeof rawEntry !== 'object') return null;
+  const entry = rawEntry as Record<string, unknown>;
+  const rawItem = entry.item;
+  if (!rawItem || typeof rawItem !== 'object') return null;
+  const itemObj = rawItem as Record<string, unknown>;
+
+  const name = typeof itemObj.name === 'string' ? itemObj.name.trim().slice(0, 140) : '';
+  if (!name) return null;
+
+  const id =
+    typeof itemObj.id === 'string' && itemObj.id.trim().length > 0
+      ? itemObj.id.trim().slice(0, 80)
+      : `imported-item-${Date.now()}-${fallbackIndex}`;
+
+  const rawCategory =
+    typeof itemObj.category === 'string' ? (itemObj.category as GroceryCatalogItem['category']) : 'Pantry';
+  const category: GroceryCatalogItem['category'] = ALLOWED_CATEGORIES.has(rawCategory)
+    ? rawCategory
+    : 'Pantry';
+
+  const unit =
+    typeof itemObj.unit === 'string' && itemObj.unit.trim().length > 0
+      ? itemObj.unit.trim().slice(0, 60)
+      : '1 each';
+
+  const sanitizedPrices: Record<string, StorePricingEntry> = {};
+  if (itemObj.prices && typeof itemObj.prices === 'object' && !Array.isArray(itemObj.prices)) {
+    for (const [storeKey, rawPricing] of Object.entries(
+      itemObj.prices as Record<string, unknown>
+    )) {
+      if (typeof storeKey !== 'string' || storeKey.length === 0 || storeKey.length > 60) {
+        continue;
+      }
+      if (storeKey === '__proto__' || storeKey === 'constructor' || storeKey === 'prototype') {
+        continue;
+      }
+      if (!rawPricing || typeof rawPricing !== 'object') continue;
+      const p = rawPricing as Record<string, unknown>;
+      const baseCents = toCents(typeof p.basePrice === 'number' ? p.basePrice : 0);
+      const loyaltyCents = toCents(typeof p.loyaltyPrice === 'number' ? p.loyaltyPrice : 0);
+      const brandCents = toCents(typeof p.storeBrandPrice === 'number' ? p.storeBrandPrice : 0);
+      if (baseCents <= 0 && loyaltyCents <= 0 && brandCents <= 0) continue;
+
+      const resolvedBase = fromCents(baseCents || loyaltyCents || brandCents);
+      const resolvedLoyalty = fromCents(loyaltyCents || baseCents || brandCents);
+      const resolvedBrand = fromCents(brandCents || loyaltyCents || baseCents);
+
+      sanitizedPrices[storeKey] = {
+        basePrice: resolvedBase,
+        loyaltyPrice: resolvedLoyalty,
+        storeBrandName:
+          typeof p.storeBrandName === 'string' && p.storeBrandName.trim().length > 0
+            ? p.storeBrandName.trim().slice(0, 80)
+            : 'Store Brand',
+        storeBrandPrice: resolvedBrand,
+        promoLabel:
+          typeof p.promoLabel === 'string' && p.promoLabel.trim().length > 0
+            ? p.promoLabel.trim().slice(0, 80)
+            : undefined,
+        inStock: p.inStock !== false,
+      };
+    }
+  }
+
+  const rawQty = typeof entry.qty === 'number' && Number.isFinite(entry.qty) ? Math.round(entry.qty) : 1;
+  const qty = Math.min(999, Math.max(1, rawQty));
+
+  return {
+    item: {
+      id,
+      name,
+      category,
+      unit,
+      prices: sanitizedPrices,
+    },
+    qty,
+    pinnedStore:
+      typeof entry.pinnedStore === 'string' && entry.pinnedStore.length <= 60
+        ? (entry.pinnedStore as StoreId | 'auto')
+        : 'auto',
+    checked: Boolean(entry.checked),
+    notes: typeof entry.notes === 'string' ? entry.notes.slice(0, 200) : undefined,
+  };
+}
 
 export interface SavedCartItemEntry {
   item: GroceryCatalogItem;
@@ -46,7 +147,8 @@ interface ShoppingListManagerProps {
   onJumpToComparator: () => void;
 }
 
-const STORAGE_KEY_SAVED_LISTS = 'cartscout_saved_shopping_lists_v1';
+const STORAGE_KEY_SAVED_LISTS = 'cartscout_saved_shopping_lists_v2';
+const LEGACY_STORAGE_KEY_SAVED_LISTS = 'cartscout_saved_shopping_lists_v1';
 const STORAGE_KEY_ACTIVE_LIST_ID = 'cartscout_active_list_id_v1';
 
 const DEFAULT_SAVED_LISTS: SavedShoppingList[] = [
@@ -79,6 +181,8 @@ export default function ShoppingListManager({
 }: ShoppingListManagerProps) {
   const [savedLists, setSavedLists] = useState<SavedShoppingList[]>(() => {
     try {
+      // Purge legacy v1 saved lists that may contain pre-audit unverified mock prices
+      localStorage.removeItem(LEGACY_STORAGE_KEY_SAVED_LISTS);
       const raw = localStorage.getItem(STORAGE_KEY_SAVED_LISTS);
       if (raw) {
         const parsed = JSON.parse(raw);
@@ -319,6 +423,10 @@ export default function ShoppingListManager({
 
   const handleImportListsJson = (e: React.FormEvent) => {
     e.preventDefault();
+    if (importJsonText.length > 500_000) {
+      showTempStatus('Import failed: JSON payload exceeds the 500 KB safety limit.');
+      return;
+    }
     try {
       const parsed = JSON.parse(importJsonText);
       if (!Array.isArray(parsed)) {
@@ -326,15 +434,44 @@ export default function ShoppingListManager({
         return;
       }
       const validLists: SavedShoppingList[] = parsed
-        .filter((item) => item && typeof item.name === 'string' && Array.isArray(item.items))
-        .map((item, idx) => ({
-          id: item.id || `imported-${Date.now()}-${idx}`,
-          name: item.name,
-          categoryLabel: item.categoryLabel || 'Imported List',
-          targetBudget: typeof item.targetBudget === 'number' ? item.targetBudget : null,
-          updatedAt: item.updatedAt || todayIso(),
-          items: item.items,
-        }));
+        .slice(0, 50)
+        .filter(
+          (list) =>
+            list &&
+            typeof list === 'object' &&
+            typeof list.name === 'string' &&
+            list.name.trim().length > 0 &&
+            Array.isArray(list.items)
+        )
+        .map((list, idx) => {
+          const sanitizedItems = (list.items as unknown[])
+            .slice(0, 200)
+            .map((entry, entryIdx) => sanitizeImportedItemEntry(entry, entryIdx))
+            .filter((entry): entry is SavedCartItemEntry => entry !== null);
+
+          const budgetCents =
+            typeof list.targetBudget === 'number' && Number.isFinite(list.targetBudget)
+              ? toCents(list.targetBudget)
+              : 0;
+
+          return {
+            id:
+              typeof list.id === 'string' && list.id.trim().length > 0
+                ? list.id.trim().slice(0, 80)
+                : `imported-${Date.now()}-${idx}`,
+            name: list.name.trim().slice(0, 120),
+            categoryLabel:
+              typeof list.categoryLabel === 'string' && list.categoryLabel.trim().length > 0
+                ? list.categoryLabel.trim().slice(0, 60)
+                : 'Imported List',
+            targetBudget: budgetCents > 0 ? fromCents(budgetCents) : null,
+            updatedAt:
+              typeof list.updatedAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(list.updatedAt)
+                ? list.updatedAt
+                : todayIso(),
+            items: sanitizedItems,
+          };
+        });
 
       if (validLists.length === 0) {
         showTempStatus('No valid shopping lists found in JSON input.');

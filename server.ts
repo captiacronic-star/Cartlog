@@ -9,16 +9,65 @@ const PORT = 3000;
 
 app.use(express.json({ limit: '15mb' }));
 
-// Enable CORS so standalone Capacitor Android APK builds (running on capacitor://localhost or https://localhost) can call /api endpoints
+// Restrict CORS to trusted app origins (same-origin, local dev, Capacitor WebView, and configured APP_URL)
+const ALLOWED_CORS_ORIGINS = new Set<string>([
+  'http://localhost:3000',
+  'https://localhost',
+  'http://localhost',
+  'capacitor://localhost',
+]);
+if (process.env.APP_URL) {
+  try {
+    ALLOWED_CORS_ORIGINS.add(new URL(process.env.APP_URL).origin);
+  } catch {
+    // ignore malformed APP_URL
+  }
+}
+
 app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  const origin = req.headers.origin;
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  const isSameHostOrigin = (() => {
+    if (!origin || !host) return false;
+    try {
+      const originHost = new URL(origin).host;
+      return originHost === String(host).split(',')[0].trim();
+    } catch {
+      return false;
+    }
+  })();
+
+  if (origin && (ALLOWED_CORS_ORIGINS.has(origin) || isSameHostOrigin)) {
+    res.header('Access-Control-Allow-Origin', origin);
+    res.header('Vary', 'Origin');
+    res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  }
+
   if (req.method === 'OPTIONS') {
-    return res.sendStatus(200);
+    return res.sendStatus(origin && !ALLOWED_CORS_ORIGINS.has(origin) && !isSameHostOrigin ? 403 : 204);
   }
   next();
 });
+
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_IMAGE_BASE64_LENGTH = 10 * 1024 * 1024; // ~7.5 MB binary
+
+function parseSafeImageDataUrl(rawImage: unknown): { mimeType: string; data: string } | null {
+  if (typeof rawImage !== 'string' || rawImage.length === 0 || rawImage.length > MAX_IMAGE_BASE64_LENGTH) {
+    return null;
+  }
+  const dataUrlMatch = rawImage.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,([A-Za-z0-9+/=\s]+)$/);
+  if (dataUrlMatch) {
+    const mime = dataUrlMatch[1].toLowerCase();
+    if (!ALLOWED_IMAGE_MIMES.has(mime)) return null;
+    return { mimeType: mime, data: dataUrlMatch[2].replace(/\s+/g, '') };
+  }
+  if (/^[A-Za-z0-9+/=\s]+$/.test(rawImage)) {
+    return { mimeType: 'image/jpeg', data: rawImage.replace(/\s+/g, '') };
+  }
+  return null;
+}
 
 function getAiClient() {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -41,14 +90,14 @@ async function generateWithFallback(
   params: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>
 ) {
   const candidates = Array.from(new Set([preferredModel, 'gemini-2.5-flash']));
-  let lastError: any = null;
+  let lastError: unknown = null;
   for (const modelName of candidates) {
     try {
       return await ai.models.generateContent({
         ...params,
         model: modelName,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       lastError = err;
     }
   }
@@ -155,30 +204,43 @@ function findNearestFromDb(
 // 1. Multi-turn Gemini Chatbot Endpoint (supports gemini-4-argon, gemini-3.8-flash, gemini-3.1-flash-lite with automatic fallback)
 app.post('/api/chat', async (req, res) => {
   try {
-    const { messages, model = 'gemini-3.8-flash', zipCode, cartSummary } = req.body;
+    const { messages, model = 'gemini-3.8-flash', zipCode, cartSummary } = req.body ?? {};
+    if (!Array.isArray(messages) || messages.length === 0) {
+      return res.status(400).json({ error: 'A non-empty messages array is required.' });
+    }
+
+    const sanitizedMessages = messages
+      .slice(-30)
+      .filter((msg: any) => msg && typeof msg.text === 'string' && msg.text.trim().length > 0)
+      .map((msg: { role: string; text: string }) => ({
+        role: msg.role === 'model' ? 'model' : 'user',
+        parts: [{ text: msg.text.slice(0, 4000) }],
+      }));
+
+    if (sanitizedMessages.length === 0) {
+      return res.status(400).json({ error: 'At least one valid text message is required.' });
+    }
+
     const ai = getAiClient();
 
     const validModels = ['gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
-    const selectedModel = validModels.includes(model) ? model : 'gemini-3.8-flash';
+    const selectedModel = typeof model === 'string' && validModels.includes(model) ? model : 'gemini-3.8-flash';
+    const safeZip = typeof zipCode === 'string' ? zipCode.slice(0, 80) : '37919';
+    const safeCartSummary = cartSummary ? JSON.stringify(cartSummary).slice(0, 12000) : 'None provided';
 
     const systemInstruction = `You are the CartScout Grocery Savings & Meal Strategist, an expert retail pricing analyst specializing in Food City, Food Lion, and Walmart stores across the United States.
 Current shopper context:
-- Active ZIP Code: ${zipCode || '37919'}
-- Active Grocery List & Pricing Summary: ${cartSummary ? JSON.stringify(cartSummary) : 'None provided'}
+- Active ZIP Code: ${safeZip}
+- Active Grocery List & Pricing Summary: ${safeCartSummary}
 
 Your role:
-1. Help the user decide between a "Best Overall" (Single-Store) trip and an "Individual / Split-Store" trip across Food City, Food Lion, and Walmart.
+1. Help the user decide between a "Best Overall" (Single-Store) trip and an "Individual / Split-Store" trip using ONLY the verified prices in their summary (never invent or hallucinate missing store prices).
 2. Provide concrete, number-backed advice on store brand swaps (e.g., Walmart Great Value, Food Lion Nature's Promise / Food Lion brand, Food City Valu Time / Crav'n Flavor).
-3. Suggest budget-friendly recipes, unit-price comparisons, and regional weekly ad tips tailored to their ZIP code and list.
+3. Suggest budget-friendly recipes, unit-price comparisons, and practical shopping tips tailored to their ZIP code and list.
 4. Keep responses clear, well-structured, concise, and practical.`;
 
-    const contents = (messages || []).map((msg: { role: string; text: string }) => ({
-      role: msg.role === 'model' ? 'model' : 'user',
-      parts: [{ text: msg.text }],
-    }));
-
     const response = await generateWithFallback(ai, selectedModel, {
-      contents,
+      contents: sanitizedMessages,
       config: {
         systemInstruction,
       },
@@ -189,205 +251,20 @@ Your role:
       modelUsed: selectedModel,
     });
   } catch (error: any) {
-    console.error('Gemini Chat Error:', error);
+    console.error('Gemini Chat Error:', error?.message || error);
     res.status(500).json({
-      error: error?.message || 'Failed to communicate with Gemini chat model.',
+      error: 'Unable to reach the grocery advisor right now. Please try again.',
     });
   }
 });
 
-// 2. Custom Item Live Price Estimation across Food City, Food Lion, and Walmart by ZIP Code
-app.post('/api/estimate-item', async (req, res) => {
-  try {
-    const { itemName, zipCode } = req.body;
-    if (!itemName) {
-      return res.status(400).json({ error: 'Item name is required.' });
-    }
-
-    const ai = getAiClient();
-    const response = await generateWithFallback(ai, 'gemini-2.5-flash', {
-      contents: `Provide accurate 2025/2026 US retail grocery shelf prices in USD for "${itemName}" at Food City (K-VA-T), Food Lion, and Walmart Supercenter near ZIP code ${
-        zipCode || '24210'
-      }.
-Pricing rules:
-- Use realistic standard retail price endings (e.g., .98, .48, .97 at Walmart; .99, .49, .29, .79 at Food Lion and Food City).
-- Provide both the national-brand / regular price, the loyalty card price (Food City ValuCard / Food Lion MVP), and the store-brand equivalent price (Walmart Great Value, Food Lion brand, Food City Crav'n Flavor / Valu Time).`,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            name: { type: Type.STRING, description: 'Clean standardized product name' },
-            category: {
-              type: Type.STRING,
-              description:
-                'One of: Produce, Dairy & Eggs, Meat & Seafood, Pantry, Bakery, Frozen, Beverages, Household',
-            },
-            unit: { type: Type.STRING, description: 'Standard package size, e.g., 16 oz, 1 Gallon, 1 lb' },
-            foodCityBasePrice: { type: Type.NUMBER, description: 'Regular non-card shelf price at Food City in USD' },
-            foodCityPrice: { type: Type.NUMBER, description: 'ValuCard loyalty price at Food City in USD' },
-            foodCityStoreBrandPrice: { type: Type.NUMBER, description: 'Food City / Crav\'n / Valu Time store brand price in USD' },
-            foodCityPromo: { type: Type.STRING, description: 'ValuCard deal label' },
-            foodLionBasePrice: { type: Type.NUMBER, description: 'Regular non-MVP price at Food Lion in USD' },
-            foodLionPrice: { type: Type.NUMBER, description: 'MVP loyalty price at Food Lion in USD' },
-            foodLionStoreBrandPrice: { type: Type.NUMBER, description: 'Food Lion store brand price in USD' },
-            foodLionPromo: { type: Type.STRING, description: 'MVP deal label' },
-            walmartPrice: { type: Type.NUMBER, description: 'Everyday Low Price at Walmart in USD' },
-            walmartStoreBrandPrice: { type: Type.NUMBER, description: 'Great Value / Marketside store brand price at Walmart in USD' },
-            walmartPromo: { type: Type.STRING, description: 'Everyday Low or Rollback label' },
-          },
-          required: [
-            'name',
-            'category',
-            'unit',
-            'foodCityPrice',
-            'foodLionPrice',
-            'walmartPrice',
-          ],
-        },
-      },
-    });
-
-    const rawText = response.text?.trim() || '{}';
-    const parsed = JSON.parse(rawText);
-    res.json(parsed);
-  } catch (error: any) {
-    console.error('Gemini Estimate Item Error:', error);
-    res.status(500).json({
-      error: error?.message || 'Failed to estimate custom item prices.',
-    });
-  }
-});
-
-// 2b. Batch Grocery List Parser & Price Estimator across Food City, Food Lion, and Walmart by ZIP Code
-app.post('/api/parse-list', async (req, res) => {
-  try {
-    const { rawListText, zipCode } = req.body;
-    if (!rawListText || !String(rawListText).trim()) {
-      return res.status(400).json({ error: 'Grocery list text is required.' });
-    }
-
-    const ai = getAiClient();
-    const response = await generateWithFallback(ai, 'gemini-2.5-flash', {
-      contents: `Parse the following user grocery list into individual grocery items with quantities, standard package units, and accurate 2025/2026 retail shelf prices in USD at Food City, Food Lion, and Walmart Supercenter near ZIP code ${
-        zipCode || '24210'
-      }.
-Use realistic retail price endings (.98, .48, .97 at Walmart; .99, .49, .29, .79 at Food City & Food Lion).\n\nUser Grocery List:\n${rawListText}`,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.ARRAY,
-          items: {
-            type: Type.OBJECT,
-            properties: {
-              name: { type: Type.STRING, description: 'Clean standardized product name' },
-              quantity: { type: Type.INTEGER, description: 'Parsed integer quantity (minimum 1)' },
-              category: {
-                type: Type.STRING,
-                description:
-                  'One of: Produce, Dairy & Eggs, Meat & Seafood, Pantry, Bakery, Frozen, Beverages, Household',
-              },
-              unit: { type: Type.STRING, description: 'Standard package size, e.g., 16 oz, 1 Gallon, 1 lb' },
-              foodCityPrice: { type: Type.NUMBER, description: 'ValuCard unit price at Food City in USD' },
-              foodCityStoreBrandPrice: { type: Type.NUMBER, description: 'Store brand unit price at Food City in USD' },
-              foodLionPrice: { type: Type.NUMBER, description: 'MVP unit price at Food Lion in USD' },
-              foodLionStoreBrandPrice: { type: Type.NUMBER, description: 'Store brand unit price at Food Lion in USD' },
-              walmartPrice: { type: Type.NUMBER, description: 'Everyday Low unit price at Walmart in USD' },
-              walmartStoreBrandPrice: { type: Type.NUMBER, description: 'Great Value store brand unit price at Walmart in USD' },
-            },
-            required: [
-              'name',
-              'quantity',
-              'category',
-              'unit',
-              'foodCityPrice',
-              'foodLionPrice',
-              'walmartPrice',
-            ],
-          },
-        },
-      },
-    });
-
-    const rawJson = response.text?.trim() || '[]';
-    const items = JSON.parse(rawJson);
-    res.json({ items: Array.isArray(items) ? items : [] });
-  } catch (error: any) {
-    console.error('Gemini Parse List Error:', error);
-    res.status(500).json({
-      error: error?.message || 'Failed to parse grocery list.',
-    });
-  }
-});
-
-// 2c. Live Cart Price Refresh Endpoint across Food City, Food Lion, and Walmart
-app.post('/api/refresh-cart-prices', async (req, res) => {
-  try {
-    const { items, zipCode } = req.body;
-    if (!Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({ error: 'Items array is required.' });
-    }
-
-    const ai = getAiClient();
-    const response = await generateWithFallback(ai, 'gemini-2.5-flash', {
-      contents: `Provide accurate 2025/2026 US retail grocery shelf prices in USD for the following items at Food City (K-VA-T), Food Lion, and Walmart Supercenter near ZIP code ${
-        zipCode || '24210'
-      }.
-Use realistic retail price endings (.98, .48, .97 at Walmart; .99, .49, .29, .79 at Food City and Food Lion).
-Items to price:
-${JSON.stringify(items)}`,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.ARRAY,
-          items: {
-            type: Type.OBJECT,
-            properties: {
-              id: { type: Type.STRING },
-              foodCityBasePrice: { type: Type.NUMBER },
-              foodCityLoyaltyPrice: { type: Type.NUMBER },
-              foodCityStoreBrandPrice: { type: Type.NUMBER },
-              foodLionBasePrice: { type: Type.NUMBER },
-              foodLionLoyaltyPrice: { type: Type.NUMBER },
-              foodLionStoreBrandPrice: { type: Type.NUMBER },
-              walmartBasePrice: { type: Type.NUMBER },
-              walmartStoreBrandPrice: { type: Type.NUMBER },
-            },
-            required: [
-              'id',
-              'foodCityBasePrice',
-              'foodCityLoyaltyPrice',
-              'foodCityStoreBrandPrice',
-              'foodLionBasePrice',
-              'foodLionLoyaltyPrice',
-              'foodLionStoreBrandPrice',
-              'walmartBasePrice',
-              'walmartStoreBrandPrice',
-            ],
-          },
-        },
-      },
-    });
-
-    const parsed = JSON.parse(response.text?.trim() || '[]');
-    res.json({ updatedPrices: Array.isArray(parsed) ? parsed : [] });
-  } catch (error: any) {
-    console.error('Gemini Refresh Cart Prices Error:', error);
-    res.status(500).json({
-      error: error?.message || 'Failed to refresh cart prices.',
-    });
-  }
-});
-
-// 2d. Strict Shelf Tag OCR Extraction (Zero AI Math — extracts raw shelf tag & package numbers only)
+// 2. Strict Shelf Tag OCR Extraction (Zero AI Math — extracts raw shelf tag & package numbers only)
 app.post('/api/scan-shelf-tag', async (req, res) => {
   try {
-    const { imageBase64 } = req.body;
-    if (!imageBase64 || typeof imageBase64 !== 'string') {
-      return res.status(400).json({ error: 'Base64 image data is required.' });
+    const parsedImage = parseSafeImageDataUrl(req.body?.imageBase64);
+    if (!parsedImage) {
+      return res.status(400).json({ error: 'Valid base64 image data (JPEG, PNG, or WebP) is required.' });
     }
-
-    const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
 
     const systemInstruction = `You are a strict optical retail shelf-tag and grocery package number extractor.
 Extract ONLY raw shelf tag and package numbers from the image into this exact JSON schema:
@@ -412,8 +289,8 @@ Rules:
           parts: [
             {
               inlineData: {
-                mimeType: 'image/jpeg',
-                data: cleanBase64,
+                mimeType: parsedImage.mimeType,
+                data: parsedImage.data,
               },
             },
             {
@@ -453,19 +330,22 @@ Rules:
       unitType: parsed.unitType ?? null,
     });
   } catch (error: any) {
-    console.error('Shelf Tag OCR Error:', error);
+    console.error('Shelf Tag OCR Error:', error?.message || error);
     res.status(500).json({
       error: 'Tag unclear—enter price & weight manually',
     });
   }
 });
 
-// 2e. Recipe Scanner Endpoint (extracts recipe title, servings, prepTime, and structured grocery ingredients from image or text)
+// 3. Recipe Scanner Endpoint (extracts recipe title, servings, prepTime, and structured grocery ingredients from image or text)
 app.post('/api/scan-recipe', async (req, res) => {
   try {
-    const { imageBase64, rawRecipeText } = req.body;
-    if (!imageBase64 && (!rawRecipeText || !String(rawRecipeText).trim())) {
-      return res.status(400).json({ error: 'Recipe image or text is required.' });
+    const { imageBase64, rawRecipeText } = req.body ?? {};
+    const parsedImage = imageBase64 ? parseSafeImageDataUrl(imageBase64) : null;
+    const cleanText = typeof rawRecipeText === 'string' ? rawRecipeText.trim().slice(0, 25000) : '';
+
+    if (!parsedImage && !cleanText) {
+      return res.status(400).json({ error: 'Valid recipe image or text is required.' });
     }
 
     const systemInstruction = `You are a culinary recipe OCR and ingredient parser for a grocery comparison app.
@@ -476,18 +356,17 @@ Rules:
 3. Map "category" strictly to one of: "Produce", "Dairy & Eggs", "Meat & Seafood", "Pantry", "Bakery", "Frozen", "Beverages", "Household".`;
 
     const parts: any[] = [];
-    if (imageBase64 && typeof imageBase64 === 'string') {
-      const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+    if (parsedImage) {
       parts.push({
         inlineData: {
-          mimeType: 'image/jpeg',
-          data: cleanBase64,
+          mimeType: parsedImage.mimeType,
+          data: parsedImage.data,
         },
       });
     }
-    if (rawRecipeText && String(rawRecipeText).trim()) {
+    if (cleanText) {
       parts.push({
-        text: `Recipe Text:\n${String(rawRecipeText).trim()}`,
+        text: `Recipe Text:\n${cleanText}`,
       });
     }
     parts.push({
@@ -548,19 +427,22 @@ Rules:
       ingredients: Array.isArray(parsed.ingredients) ? parsed.ingredients : [],
     });
   } catch (error: any) {
-    console.error('Recipe Scan Error:', error);
+    console.error('Recipe Scan Error:', error?.message || error);
     res.status(500).json({
       error: 'Could not read recipe clearly—try pasting the ingredients or adding manually.',
     });
   }
 });
 
-// 2f. Receipt Scanner Endpoint (extracts store name, date, totals, and line-item prices paid from receipt photo or text)
+// 4. Receipt Scanner Endpoint (extracts store name, date, totals, and line-item prices paid from receipt photo or text)
 app.post('/api/scan-receipt', async (req, res) => {
   try {
-    const { imageBase64, rawReceiptText } = req.body;
-    if (!imageBase64 && (!rawReceiptText || !String(rawReceiptText).trim())) {
-      return res.status(400).json({ error: 'Receipt image or text is required.' });
+    const { imageBase64, rawReceiptText } = req.body ?? {};
+    const parsedImage = imageBase64 ? parseSafeImageDataUrl(imageBase64) : null;
+    const cleanText = typeof rawReceiptText === 'string' ? rawReceiptText.trim().slice(0, 25000) : '';
+
+    if (!parsedImage && !cleanText) {
+      return res.status(400).json({ error: 'Valid receipt image or text is required.' });
     }
 
     const systemInstruction = `You are an optical grocery receipt parser and price tracker.
@@ -571,18 +453,17 @@ Rules:
 3. Map "category" strictly to one of: "Produce", "Dairy & Eggs", "Meat & Seafood", "Pantry", "Bakery", "Frozen", "Beverages", "Household".`;
 
     const parts: any[] = [];
-    if (imageBase64 && typeof imageBase64 === 'string') {
-      const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+    if (parsedImage) {
       parts.push({
         inlineData: {
-          mimeType: 'image/jpeg',
-          data: cleanBase64,
+          mimeType: parsedImage.mimeType,
+          data: parsedImage.data,
         },
       });
     }
-    if (rawReceiptText && String(rawReceiptText).trim()) {
+    if (cleanText) {
       parts.push({
-        text: `Receipt Text:\n${String(rawReceiptText).trim()}`,
+        text: `Receipt Text:\n${cleanText}`,
       });
     }
     parts.push({
@@ -645,23 +526,26 @@ Rules:
       items: Array.isArray(parsed.items) ? parsed.items : [],
     });
   } catch (error: any) {
-    console.error('Receipt Scan Error:', error);
+    console.error('Receipt Scan Error:', error?.message || error);
     res.status(500).json({
       error: 'Receipt unclear—try pasting receipt lines or entering item prices manually.',
     });
   }
 });
 
-// 3. High-Quality Image Generation Endpoint using gemini-3-pro-image-preview with 1K, 2K, 4K size support
+// 5. High-Quality Image Generation Endpoint using gemini-3-pro-image-preview with 1K, 2K, 4K size support
 app.post('/api/generate-image', async (req, res) => {
   try {
-    const { prompt, imageSize = '1K', aspectRatio = '4:3' } = req.body;
-    if (!prompt) {
+    const { prompt, imageSize = '1K', aspectRatio = '4:3' } = req.body ?? {};
+    const cleanPrompt = typeof prompt === 'string' ? prompt.trim().slice(0, 1500) : '';
+    if (!cleanPrompt) {
       return res.status(400).json({ error: 'Image prompt is required.' });
     }
 
     const validSizes = ['1K', '2K', '4K'];
-    const size = validSizes.includes(imageSize) ? imageSize : '1K';
+    const validRatios = ['1:1', '4:3', '16:9', '3:4', '3:2', '2:3', '9:16'];
+    const size = typeof imageSize === 'string' && validSizes.includes(imageSize) ? imageSize : '1K';
+    const ratio = typeof aspectRatio === 'string' && validRatios.includes(aspectRatio) ? aspectRatio : '4:3';
 
     const ai = getAiClient();
     const response = await ai.models.generateContent({
@@ -669,13 +553,13 @@ app.post('/api/generate-image', async (req, res) => {
       contents: {
         parts: [
           {
-            text: prompt,
+            text: cleanPrompt,
           },
         ],
       },
       config: {
         imageConfig: {
-          aspectRatio: aspectRatio || '4:3',
+          aspectRatio: ratio,
           imageSize: size,
         },
       },
@@ -688,7 +572,9 @@ app.post('/api/generate-image', async (req, res) => {
     for (const part of parts) {
       if (part.inlineData?.data) {
         const mime = part.inlineData.mimeType || 'image/png';
-        imageUrl = `data:${mime};base64,${part.inlineData.data}`;
+        if (mime.startsWith('image/')) {
+          imageUrl = `data:${mime};base64,${part.inlineData.data}`;
+        }
       } else if (part.text) {
         textNote += part.text;
       }
@@ -696,7 +582,7 @@ app.post('/api/generate-image', async (req, res) => {
 
     if (!imageUrl) {
       return res.status(500).json({
-        error: 'No image data returned from gemini-3-pro-image-preview.',
+        error: 'No image data returned from the visual generator.',
         note: textNote,
       });
     }
@@ -708,16 +594,16 @@ app.post('/api/generate-image', async (req, res) => {
       note: textNote,
     });
   } catch (error: any) {
-    console.error('Gemini Image Generation Error:', error);
+    console.error('Gemini Image Generation Error:', error?.message || error);
     res.status(500).json({
-      error: error?.message || 'Failed to generate image with gemini-3-pro-image-preview.',
+      error: 'Unable to generate image right now. Please try again.',
     });
   }
 });
 
-// 4. Real-Time Store Address Lookup by ZIP Code using Zippopotam.us Geocoding + Google Search Grounding (gemini-2.5-flash)
+// 6. Real-Time Store Address Lookup by ZIP Code using Zippopotam.us Geocoding + Google Search Grounding (gemini-2.5-flash)
 app.post('/api/lookup-stores-by-zip', async (req, res) => {
-  const { zipCode } = req.body;
+  const { zipCode } = req.body ?? {};
   const cleanZip = String(zipCode || '').replace(/\D/g, '').slice(0, 5);
   if (cleanZip.length !== 5) {
     return res.status(400).json({ error: 'Valid 5-digit US ZIP code is required.' });
@@ -730,7 +616,9 @@ app.post('/api/lookup-stores-by-zip', async (req, res) => {
   let zipLon = -84.0015;
 
   try {
-    const geoRes = await fetch(`https://api.zippopotam.us/us/${cleanZip}`);
+    const geoRes = await fetch(`https://api.zippopotam.us/us/${cleanZip}`, {
+      signal: AbortSignal.timeout(4000),
+    });
     if (geoRes.ok) {
       const geoData: any = await geoRes.json();
       const place = geoData?.places?.[0];
@@ -742,7 +630,7 @@ app.post('/api/lookup-stores-by-zip', async (req, res) => {
       }
     }
   } catch {
-    // Proceed with default coordinates if zippopotam is unreachable
+    // Proceed with default coordinates if zippopotam is unreachable or times out
   }
 
   // Compute coordinate-based nearest verified stores as baseline
@@ -845,7 +733,7 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), 'dist');
     app.use(express.static(distPath));
-    app.get('*all', (_req, res) => {
+    app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

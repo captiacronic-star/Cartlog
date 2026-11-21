@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { TrendingDown, TrendingUp, Minus } from 'lucide-react';
 import { GroceryCatalogItem, StoreId, StoreMetadata } from '../data/groceryData';
 import { SavedReceiptRecord } from './RecipeAndReceiptStudio';
+import { toCents, fromCents } from '../utils/unitNormalizer';
 
 export interface PriceHistoryPoint {
   label: string;
@@ -19,22 +20,13 @@ interface CatalogPriceSparklineProps {
   compact?: boolean;
 }
 
-const STORAGE_KEY_RECEIPTS = 'cartscout_scanned_receipts_v1';
+const STORAGE_KEY_RECEIPTS = 'cartscout_user_receipts_v2';
 
 /**
- * Deterministic hash from string so each item + store has a realistic,
- * repeatable 6-month retail price trajectory anchored to its actual current shelf price
- * plus any verified receipt scans saved in localStorage.
+ * Builds price points strictly from verified user-entered store prices
+ * and real user-scanned receipts saved in localStorage.
+ * Never fabricates or generates synthetic historical prices.
  */
-function deterministicHash(seed: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i++) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return Math.abs(h);
-}
-
 export function buildItemPriceHistory(
   item: GroceryCatalogItem,
   storeId: StoreId | 'lowest',
@@ -42,63 +34,9 @@ export function buildItemPriceHistory(
   getStoreMeta: (storeId: StoreId) => StoreMetadata,
   getEffectiveUnitPrice: (item: GroceryCatalogItem, storeId: StoreId) => number
 ): PriceHistoryPoint[] {
-  const storePrices = activeStoreIds.map((sId) => ({
-    storeId: sId,
-    shortName: getStoreMeta(sId).shortName,
-    price: getEffectiveUnitPrice(item, sId),
-  }));
+  const points: PriceHistoryPoint[] = [];
 
-  const bestStoreObj =
-    storePrices.reduce(
-      (min, cur) => (cur.price < min.price ? cur : min),
-      storePrices[0] || { storeId: 'walmart', shortName: 'Walmart', price: 2.99 }
-    );
-
-  const targetStoreId = storeId === 'lowest' ? bestStoreObj.storeId : storeId;
-  const targetStoreShort =
-    storeId === 'lowest' ? bestStoreObj.shortName : getStoreMeta(targetStoreId).shortName;
-  const currentPrice =
-    storeId === 'lowest'
-      ? bestStoreObj.price
-      : getEffectiveUnitPrice(item, targetStoreId);
-
-  const hash = deterministicHash(`${item.id}::${targetStoreId}`);
-  const monthLabels = ['Jun', 'Jul', 'Aug', 'Sep', 'Oct'];
-
-  // Generate 5 realistic prior monthly retail shelf price points leading up to Current
-  const points: PriceHistoryPoint[] = monthLabels.map((mLabel, idx) => {
-    const wave = Math.sin((hash % 17) + idx * 1.35) * 0.055;
-    const drift = ((hash >> (idx * 2)) % 9 - 4) * 0.012;
-    const rawHistorical = currentPrice * (1 + wave + drift);
-    // Round to realistic retail endings (.98, .48, .99, .49, .29, .79)
-    const cents = Math.round((rawHistorical % 1) * 100);
-    const baseDollars = Math.floor(rawHistorical);
-    const realisticEnding =
-      targetStoreId === 'walmart'
-        ? cents < 50
-          ? 0.48
-          : 0.98
-        : cents < 35
-        ? 0.29
-        : cents < 70
-        ? 0.49
-        : 0.99;
-    const candidate = Number(Math.max(0.49, baseDollars + realisticEnding).toFixed(2));
-    // Keep within reasonable +/- 14% band of currentPrice
-    const clamped =
-      Math.abs(candidate - currentPrice) / currentPrice > 0.14
-        ? Number((currentPrice * (1 + wave)).toFixed(2))
-        : candidate;
-
-    return {
-      label: mLabel,
-      price: clamped,
-      source: 'historical',
-      storeShortName: targetStoreShort,
-    };
-  });
-
-  // Check if the user has scanned any receipts containing this item
+  // 1. Check if the user has scanned or logged any real receipts containing this item
   try {
     const rawReceipts = localStorage.getItem(STORAGE_KEY_RECEIPTS);
     if (rawReceipts) {
@@ -114,23 +52,22 @@ export function buildItemPriceHistory(
               const rLow = ri.name.toLowerCase();
               return iLow === rLow || iLow.includes(rLow) || rLow.includes(iLow);
             });
-            if (matchedLine && matchedLine.pricePaid > 0) {
-              // If the receipt has a previousPrice recorded, insert it before the receipt point
+            if (matchedLine && toCents(matchedLine.pricePaid) > 0) {
               if (
                 matchedLine.previousPrice &&
-                matchedLine.previousPrice > 0 &&
-                matchedLine.previousPrice !== matchedLine.pricePaid
+                toCents(matchedLine.previousPrice) > 0 &&
+                toCents(matchedLine.previousPrice) !== toCents(matchedLine.pricePaid)
               ) {
-                points[points.length - 1] = {
+                points.push({
                   label: 'Prev Shelf',
-                  price: Number(matchedLine.previousPrice.toFixed(2)),
+                  price: fromCents(toCents(matchedLine.previousPrice)),
                   source: 'historical',
                   storeShortName: getStoreMeta(rec.storeId).shortName,
-                };
+                });
               }
               points.push({
                 label: `Rcpt ${rec.receiptDate.slice(5)}`,
-                price: Number(matchedLine.pricePaid.toFixed(2)),
+                price: fromCents(toCents(matchedLine.pricePaid)),
                 source: 'receipt',
                 storeShortName: getStoreMeta(rec.storeId).shortName,
               });
@@ -142,13 +79,42 @@ export function buildItemPriceHistory(
     // ignore storage read errors
   }
 
-  // Final point is always the active current price
-  points.push({
-    label: 'Now',
-    price: Number(currentPrice.toFixed(2)),
-    source: 'current',
-    storeShortName: targetStoreShort,
-  });
+  // 2. Include verified user-entered store prices across active stores
+  if (storeId === 'lowest') {
+    activeStoreIds.forEach((sId) => {
+      const pCents = toCents(getEffectiveUnitPrice(item, sId));
+      if (pCents > 0) {
+        points.push({
+          label: getStoreMeta(sId).shortName,
+          price: fromCents(pCents),
+          source: 'current',
+          storeShortName: getStoreMeta(sId).shortName,
+        });
+      }
+    });
+  } else {
+    const entry = item.prices[storeId];
+    const baseCents = entry ? toCents(entry.basePrice) : 0;
+    const effCents = toCents(getEffectiveUnitPrice(item, storeId));
+    const shortName = getStoreMeta(storeId).shortName;
+
+    if (baseCents > 0 && baseCents !== effCents) {
+      points.push({
+        label: 'Reg Shelf',
+        price: fromCents(baseCents),
+        source: 'historical',
+        storeShortName: shortName,
+      });
+    }
+    if (effCents > 0) {
+      points.push({
+        label: 'Verified',
+        price: fromCents(effCents),
+        source: 'current',
+        storeShortName: shortName,
+      });
+    }
+  }
 
   return points.slice(-7);
 }
@@ -175,66 +141,55 @@ export default function CatalogPriceSparkline({
     [item, selectedStoreFilter, activeStoreIds, getStoreMeta, getEffectiveUnitPrice]
   );
 
-  const stats = useMemo(() => {
-    const prices = historyPoints.map((p) => p.price);
-    const minPrice = Math.min(...prices);
-    const maxPrice = Math.max(...prices);
-    const firstPrice = prices[0] ?? 0;
-    const lastPrice = prices[prices.length - 1] ?? 0;
-    const delta = Number((lastPrice - firstPrice).toFixed(2));
-    const pctChange =
-      firstPrice > 0 ? Number(((delta / firstPrice) * 100).toFixed(1)) : 0;
-    const isAtSixMonthLow = lastPrice <= minPrice + 0.01;
+  // If no verified prices have been entered or scanned yet, show a clean "No Price Set" status
+  if (historyPoints.length === 0) {
+    return (
+      <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
+        <span>Verified Price Comparison</span>
+        <span className="font-mono text-slate-400">No Price Set ($0.00)</span>
+      </div>
+    );
+  }
 
-    return {
-      minPrice,
-      maxPrice,
-      firstPrice,
-      lastPrice,
-      delta,
-      pctChange,
-      isAtSixMonthLow,
-    };
-  }, [historyPoints]);
+  const pricesCents = historyPoints.map((p) => toCents(p.price));
+  const minCents = Math.min(...pricesCents);
+  const maxCents = Math.max(...pricesCents);
+  const firstCents = pricesCents[0] ?? 0;
+  const lastCents = pricesCents[pricesCents.length - 1] ?? 0;
+  const deltaCents = lastCents - firstCents;
+  const absDelta = fromCents(Math.abs(deltaCents));
+  const pctChange =
+    firstCents > 0 ? Number(((deltaCents / firstCents) * 100).toFixed(1)) : 0;
 
-  // SVG Coordinate Geometry
   const width = 240;
-  const height = compact ? 46 : 58;
+  const height = compact ? 42 : 52;
   const padX = 10;
   const padY = 8;
   const plotW = width - padX * 2;
   const plotH = height - padY * 2;
-
-  const range = Math.max(0.2, stats.maxPrice - stats.minPrice);
+  const rangeCents = Math.max(20, maxCents - minCents);
 
   const coords = historyPoints.map((pt, idx) => {
     const x =
       historyPoints.length > 1
         ? padX + (idx / (historyPoints.length - 1)) * plotW
         : width / 2;
-    const normalizedY = (pt.price - stats.minPrice) / range;
-    const y = padY + plotH - normalizedY * plotH;
+    const normalizedY = (toCents(pt.price) - minCents) / rangeCents;
+    const y =
+      historyPoints.length > 1
+        ? padY + plotH - normalizedY * plotH
+        : height / 2;
     return { x, y, pt, idx };
   });
 
   const polylinePoints = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
-  const areaPath =
-    coords.length > 1
-      ? `M ${coords[0].x.toFixed(1)} ${(height - 2).toFixed(1)} L ${coords
-          .map((c) => `${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
-          .join(' L ')} L ${coords[coords.length - 1].x.toFixed(1)} ${(
-          height - 2
-        ).toFixed(1)} Z`
-      : '';
-
   const strokeColor =
-    stats.delta < -0.01
-      ? '#047857' // emerald-700 for downward price trend (savings)
-      : stats.delta > 0.01
-      ? '#b45309' // amber-700 for upward price trend
-      : '#334155'; // slate-700 for flat
+    deltaCents < 0
+      ? '#047857'
+      : deltaCents > 0
+      ? '#b45309'
+      : '#334155';
 
-  const fillId = `spark-fill-${item.id}-${selectedStoreFilter}`.replace(/[^a-zA-Z0-9_-]/g, '');
   const activePoint =
     hoveredIdx !== null && coords[hoveredIdx]
       ? coords[hoveredIdx]
@@ -242,60 +197,44 @@ export default function CatalogPriceSparkline({
 
   return (
     <div className="mt-3 pt-2.5 border-t border-slate-100 space-y-1.5">
-      {/* Header Row: Trend Label + Hover/Current Point Readout */}
       <div className="flex items-center justify-between gap-2 text-[11px]">
-        <div className="flex items-center gap-1.5 text-slate-600 font-medium">
-          <span>6-Mo Price Trend</span>
-          {stats.isAtSixMonthLow && (
-            <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded">
-              6-Mo Low
-            </span>
-          )}
-        </div>
-
+        <span className="text-slate-600 font-medium">
+          Verified Price Points ({historyPoints.length})
+        </span>
         <div className="flex items-center gap-1.5 font-mono">
-          {Math.abs(stats.delta) < 0.01 ? (
+          {deltaCents === 0 ? (
             <span className="inline-flex items-center gap-0.5 text-slate-500">
               <Minus className="w-3 h-3" />
-              <span>Stable</span>
+              <span>${fromCents(lastCents).toFixed(2)}</span>
             </span>
-          ) : stats.delta < 0 ? (
+          ) : deltaCents < 0 ? (
             <span className="inline-flex items-center gap-0.5 text-emerald-700 font-semibold">
               <TrendingDown className="w-3 h-3" />
               <span>
-                -${Math.abs(stats.delta).toFixed(2)} ({stats.pctChange}%)
+                -${absDelta.toFixed(2)} ({pctChange}%)
               </span>
             </span>
           ) : (
             <span className="inline-flex items-center gap-0.5 text-amber-700 font-semibold">
               <TrendingUp className="w-3 h-3" />
               <span>
-                +${stats.delta.toFixed(2)} (+{stats.pctChange}%)
+                +${absDelta.toFixed(2)} (+{pctChange}%)
               </span>
             </span>
           )}
         </div>
       </div>
 
-      {/* Interactive SVG Sparkline */}
       <div
         className="relative bg-slate-50/80 border border-slate-200/80 rounded-lg px-2 py-1.5"
         onMouseLeave={() => setHoveredIdx(null)}
       >
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-12 overflow-visible select-none"
+          className="w-full h-10 overflow-visible select-none"
           role="img"
-          aria-label={`Price history sparkline for ${item.name}`}
+          aria-label={`Verified price points for ${item.name}`}
         >
-          <defs>
-            <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={strokeColor} stopOpacity="0.18" />
-              <stop offset="100%" stopColor={strokeColor} stopOpacity="0.01" />
-            </linearGradient>
-          </defs>
-
-          {/* Subtle Baseline Reference */}
           <line
             x1={padX}
             y1={height / 2}
@@ -305,26 +244,19 @@ export default function CatalogPriceSparkline({
             strokeDasharray="2 2"
             strokeWidth="1"
           />
-
-          {/* Shaded Area under Sparkline */}
-          {areaPath && <path d={areaPath} fill={`url(#${fillId})`} />}
-
-          {/* Primary Trend Line */}
-          <polyline
-            fill="none"
-            stroke={strokeColor}
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            points={polylinePoints}
-          />
-
-          {/* Interactive Data Nodes */}
+          {coords.length > 1 && (
+            <polyline
+              fill="none"
+              stroke={strokeColor}
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              points={polylinePoints}
+            />
+          )}
           {coords.map(({ x, y, pt, idx }) => {
             const isHovered = hoveredIdx === idx;
             const isLast = idx === coords.length - 1;
-            const isReceiptPoint = pt.source === 'receipt';
-
             return (
               <g
                 key={`${pt.label}-${idx}`}
@@ -332,12 +264,11 @@ export default function CatalogPriceSparkline({
                 onMouseEnter={() => setHoveredIdx(idx)}
                 onClick={() => setHoveredIdx(idx)}
               >
-                {/* Invisible larger hit target for touch & mouse */}
                 <circle cx={x} cy={y} r={10} fill="transparent" />
                 <circle
                   cx={x}
                   cy={y}
-                  r={isHovered ? 4.2 : isLast || isReceiptPoint ? 3.2 : 2.2}
+                  r={isHovered ? 4.2 : isLast ? 3.2 : 2.5}
                   fill={isHovered || isLast ? strokeColor : '#ffffff'}
                   stroke={strokeColor}
                   strokeWidth={isHovered ? 2 : 1.5}
@@ -347,15 +278,13 @@ export default function CatalogPriceSparkline({
           })}
         </svg>
 
-        {/* Bottom Axis Readout: Low / High Range + Active Point Inspector */}
         <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 pt-0.5">
           <span>
-            Range: ${stats.minPrice.toFixed(2)}–${stats.maxPrice.toFixed(2)}
+            Low/High: ${fromCents(minCents).toFixed(2)}–${fromCents(maxCents).toFixed(2)}
           </span>
           {activePoint && (
             <span className="text-slate-800 font-semibold">
               {activePoint.pt.label}: ${activePoint.pt.price.toFixed(2)}
-              {activePoint.pt.storeShortName ? ` (${activePoint.pt.storeShortName})` : ''}
             </span>
           )}
         </div>

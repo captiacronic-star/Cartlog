@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -11,6 +11,7 @@ import {
   ArrowDownWideNarrow,
   X,
 } from 'lucide-react';
+import { toCents, fromCents } from '../utils/unitNormalizer';
 
 interface HighImpactCartItem {
   id: string;
@@ -64,31 +65,38 @@ export default function BudgetGuardrailBanner({
   );
   const [isEditingBudget, setIsEditingBudget] = useState<boolean>(false);
 
+  useEffect(() => {
+    if (!isEditingBudget && maxBudget !== null) {
+      setBudgetInput(maxBudget.toFixed(2));
+    }
+  }, [maxBudget, isEditingBudget]);
+
   const handleBudgetSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const parsed = parseFloat(budgetInput);
-    if (!Number.isNaN(parsed) && parsed > 0) {
-      const clean = Number(parsed.toFixed(2));
+    const cents = toCents(budgetInput);
+    if (cents > 0) {
+      const clean = fromCents(cents);
       onUpdateMaxBudget(clean);
       setBudgetInput(clean.toFixed(2));
       setIsEditingBudget(false);
     }
   };
 
-  const isBudgetActive = maxBudget !== null && maxBudget > 0;
-  const overBudgetAmount = isBudgetActive
-    ? Number((activeStrategyTotal - maxBudget).toFixed(2))
-    : 0;
-  const isOverBudget = isBudgetActive && overBudgetAmount > 0.004;
+  const maxBudgetCents = maxBudget !== null ? toCents(maxBudget) : 0;
+  const activeTotalCents = toCents(activeStrategyTotal);
+  const isBudgetActive = maxBudget !== null && maxBudgetCents > 0;
+  const overBudgetCents = isBudgetActive ? Math.max(0, activeTotalCents - maxBudgetCents) : 0;
+  const overBudgetAmount = fromCents(overBudgetCents);
+  const isOverBudget = isBudgetActive && overBudgetCents > 0;
   const remainingBudget = isBudgetActive
-    ? Number(Math.max(0, maxBudget - activeStrategyTotal).toFixed(2))
+    ? fromCents(Math.max(0, maxBudgetCents - activeTotalCents))
     : 0;
   const utilizationPct =
-    isBudgetActive && maxBudget > 0
-      ? Math.min(100, Math.round((activeStrategyTotal / maxBudget) * 100))
+    isBudgetActive && maxBudgetCents > 0
+      ? Math.min(100, Math.round((activeTotalCents / maxBudgetCents) * 100))
       : 0;
   const isNearLimit =
-    isBudgetActive && !isOverBudget && activeStrategyTotal / maxBudget >= 0.9;
+    isBudgetActive && !isOverBudget && activeTotalCents / maxBudgetCents >= 0.9;
 
   return (
     <section

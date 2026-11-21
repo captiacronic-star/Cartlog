@@ -20,6 +20,7 @@ import {
   resolveHomeZipCoordinates,
   resolveStoreCoordinatesRelativeToHome,
 } from '../data/groceryData';
+import { toCents, fromCents, calcTaxCents } from '../utils/unitNormalizer';
 
 interface StoreSummaryItem {
   storeId: StoreId;
@@ -89,23 +90,28 @@ export default function StoreDistanceMapVisualizer({
       const bucketItems = buckets[summary.storeId] || [];
       const splitItemCount = bucketItems.length;
       const splitUnits = bucketItems.reduce((acc, el) => acc + el.qty, 0);
-      const splitSubtotal = Number(
-        bucketItems.reduce((acc, el) => acc + el.lineTotal, 0).toFixed(2)
+      const splitSubtotalCents = bucketItems.reduce(
+        (acc, el) => acc + toCents(el.lineTotal),
+        0
       );
+      const splitSubtotal = fromCents(splitSubtotalCents);
       const oneWayMiles = summary.branch.distanceMiles;
       const roundTripMiles = Number((oneWayMiles * 2).toFixed(1));
-      const soloFuelCost = Number(
-        ((roundTripMiles / 25) * currentRegion.gasPricePerGallon).toFixed(2)
+      const soloFuelCostCents = toCents(
+        (roundTripMiles / 25) * currentRegion.gasPricePerGallon
       );
+      const soloFuelCost = fromCents(soloFuelCostCents);
 
       return {
         ...summary,
         coord,
         splitItemCount,
         splitUnits,
+        splitSubtotalCents,
         splitSubtotal,
         oneWayMiles,
         roundTripMiles,
+        soloFuelCostCents,
         soloFuelCost,
         isBestSingle: cheapestSingleStore.storeId === summary.storeId,
         isVisitedInSplit: splitItemCount > 0,
@@ -135,6 +141,8 @@ export default function StoreDistanceMapVisualizer({
         }>,
         totalChainLoopMiles: 0,
         totalSeparateRoundTripMiles: 0,
+        chainedFuelCostCents: 0,
+        separateRoundTripFuelCostCents: 0,
         chainedFuelCost: 0,
         separateRoundTripFuelCost: 0,
       };
@@ -218,18 +226,22 @@ export default function StoreDistanceMapVisualizer({
     const totalSeparateRoundTripMiles = Number(
       visitedStores.reduce((acc, st) => acc + st.roundTripMiles, 0).toFixed(1)
     );
-    const chainedFuelCost = Number(
-      ((totalChainLoopMiles / 25) * currentRegion.gasPricePerGallon).toFixed(2)
+    const chainedFuelCostCents = toCents(
+      (totalChainLoopMiles / 25) * currentRegion.gasPricePerGallon
     );
-    const separateRoundTripFuelCost = Number(
-      ((totalSeparateRoundTripMiles / 25) * currentRegion.gasPricePerGallon).toFixed(2)
+    const separateRoundTripFuelCostCents = toCents(
+      (totalSeparateRoundTripMiles / 25) * currentRegion.gasPricePerGallon
     );
+    const chainedFuelCost = fromCents(chainedFuelCostCents);
+    const separateRoundTripFuelCost = fromCents(separateRoundTripFuelCostCents);
 
     return {
       orderedStops,
       legs,
       totalChainLoopMiles,
       totalSeparateRoundTripMiles,
+      chainedFuelCostCents,
+      separateRoundTripFuelCostCents,
       chainedFuelCost,
       separateRoundTripFuelCost,
     };
@@ -241,9 +253,10 @@ export default function StoreDistanceMapVisualizer({
   const singleStoreRoundTripMiles = bestSingleStorePlot
     ? bestSingleStorePlot.roundTripMiles
     : 0;
-  const singleStoreFuelCost = bestSingleStorePlot
-    ? bestSingleStorePlot.soloFuelCost
+  const singleStoreFuelCostCents = bestSingleStorePlot
+    ? bestSingleStorePlot.soloFuelCostCents
     : 0;
+  const singleStoreFuelCost = fromCents(singleStoreFuelCostCents);
 
   // Extra miles & fuel cost for Split-Store compared to 1-Store
   const extraSplitMiles = Number(
@@ -252,25 +265,32 @@ export default function StoreDistanceMapVisualizer({
       splitRouteMetrics.totalSeparateRoundTripMiles - singleStoreRoundTripMiles
     ).toFixed(1)
   );
-  const extraSplitFuelCost = Number(
-    Math.max(0, splitRouteMetrics.separateRoundTripFuelCost - singleStoreFuelCost).toFixed(2)
+  const extraSplitFuelCostCents = Math.max(
+    0,
+    splitRouteMetrics.separateRoundTripFuelCostCents - singleStoreFuelCostCents
   );
+  const extraSplitFuelCost = fromCents(extraSplitFuelCostCents);
 
-  // Raw item-level savings before gas vs net savings after gas
-  const rawSplitItemSavings = useMemo(() => {
-    const splitBeforeGas =
-      plottedStores
-        .filter((s) => s.isVisitedInSplit)
-        .reduce((acc, s) => acc + s.splitSubtotal * (1 + s.branch.taxRate), 0);
-    const bestSingleBeforeGas =
-      bestSingleStorePlot
-        ? bestSingleStorePlot.subtotal + bestSingleStorePlot.tax
-        : 0;
-    return Number(Math.max(0, bestSingleBeforeGas - splitBeforeGas).toFixed(2));
+  // Raw item-level savings before gas vs net savings after gas (integer-cent math)
+  const rawSplitItemSavingsCents = useMemo(() => {
+    const splitBeforeGasCents = plottedStores
+      .filter((s) => s.isVisitedInSplit)
+      .reduce(
+        (acc, s) =>
+          acc + s.splitSubtotalCents + calcTaxCents(s.splitSubtotalCents, s.branch.taxRate),
+        0
+      );
+    const bestSingleBeforeGasCents = bestSingleStorePlot
+      ? toCents(bestSingleStorePlot.subtotal) + toCents(bestSingleStorePlot.tax)
+      : 0;
+    return Math.max(0, bestSingleBeforeGasCents - splitBeforeGasCents);
   }, [plottedStores, bestSingleStorePlot]);
 
+  const rawSplitItemSavings = fromCents(rawSplitItemSavingsCents);
+
+  const netSplitSavingsAfterFuelCents = rawSplitItemSavingsCents - extraSplitFuelCostCents;
   const netSplitSavingsAfterFuel = Number(
-    (rawSplitItemSavings - extraSplitFuelCost).toFixed(2)
+    (netSplitSavingsAfterFuelCents / 100).toFixed(2)
   );
 
   // 5. SVG Viewport & Coordinate Projection
