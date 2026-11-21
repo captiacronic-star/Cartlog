@@ -849,6 +849,10 @@ export default function App() {
           storeBrandPrice: fromCents(sbCents > 0 ? sbCents : primaryCents),
           promoLabel: entry.promoLabel || 'Verified Price',
           inStock: entry.inStock ?? true,
+          sourceType: entry.sourceType,
+          sourceLabel: entry.sourceLabel,
+          sourceUrl: entry.sourceUrl,
+          verifiedAt: entry.verifiedAt,
         };
       }
     }
@@ -2006,9 +2010,9 @@ export default function App() {
       };
     });
 
-    // Split into fast 2-item batches (each takes ~5-8s) and run up to 2 concurrently
-    // so verified prices populate progressively without ever hitting proxy timeouts.
-    const batchSize = 2;
+    // Split into fast 3-item sequential batches (~6s each) so verified prices populate progressively
+    // without triggering concurrent API rate limits or reverse-proxy timeouts.
+    const batchSize = 3;
     const batches: GroceryCatalogItem[][] = [];
     for (let i = 0; i < targetItems.length; i += batchSize) {
       batches.push(targetItems.slice(i, i + batchSize));
@@ -2022,7 +2026,9 @@ export default function App() {
     let lastError: string | null = null;
     let latestFetchedAt = new Date().toISOString();
 
-    const applyBatchResponse = (data: NonNullable<Awaited<ReturnType<typeof fetchOnlinePricesViaRouter>>['data']>) => {
+    const applyBatchResponse = (
+      data: NonNullable<Awaited<ReturnType<typeof fetchOnlinePricesViaRouter>>['data']>
+    ) => {
       latestFetchedAt = data.fetchedAt || latestFetchedAt;
       totalVerifiedMatches += data.verifiedPriceCount;
 
@@ -2094,7 +2100,16 @@ export default function App() {
       }
     };
 
-    const runSingleBatch = async (batch: GroceryCatalogItem[]) => {
+    for (let idx = 0; idx < totalBatches; idx++) {
+      const batch = batches[idx];
+      if (totalBatches > 1) {
+        setPriceStatusMessage(
+          `Searching live online prices for ZIP ${currentRegion.zip} (batch ${idx + 1} of ${totalBatches}${
+            totalVerifiedMatches > 0 ? ` · ${totalVerifiedMatches} prices found` : ''
+          })...`
+        );
+      }
+
       const payload = {
         zipCode: currentRegion.zip,
         city: currentRegion.city,
@@ -2112,8 +2127,9 @@ export default function App() {
         getApiEndpoint('/api/fetch-online-prices')
       );
 
-      // Retry once automatically on transient timeout/network glitch
+      // Brief backoff + single retry on transient error
       if (!res.ok) {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
         res = await fetchOnlinePricesViaRouter(
           payload,
           getApiEndpoint('/api/fetch-online-prices')
@@ -2133,24 +2149,7 @@ export default function App() {
           `Fetching live online prices for ZIP ${currentRegion.zip}... (${completedBatches}/${totalBatches} batches · ${totalVerifiedMatches} verified price${totalVerifiedMatches === 1 ? '' : 's'} found)`
         );
       }
-    };
-
-    if (totalBatches > 1) {
-      setPriceStatusMessage(
-        `Searching live online prices for ZIP ${currentRegion.zip} (0/${totalBatches} batches)...`
-      );
     }
-
-    const maxConcurrent = 2;
-    let nextIdx = 0;
-    const workers = Array.from({ length: Math.min(maxConcurrent, totalBatches) }, async () => {
-      while (nextIdx < totalBatches) {
-        const currentIdx = nextIdx;
-        nextIdx += 1;
-        await runSingleBatch(batches[currentIdx]);
-      }
-    });
-    await Promise.all(workers);
 
     if (collectedSources.length > 0) {
       setOnlineSources((prev) => {
@@ -2178,7 +2177,7 @@ export default function App() {
         }. Unfound stores remain "No Price Set" ($0.00).`
       );
     } else if (lastError) {
-      setPriceStatusMessage(lastError);
+      setPriceStatusMessage(`Online price fetch failed: ${lastError}`);
     } else {
       setPriceStatusMessage(
         `Searched online sources near ZIP ${currentRegion.zip} — no exact published matches were verified for these items. Tap any store cell to enter a price manually.`
@@ -2187,8 +2186,11 @@ export default function App() {
   };
 
   // Fetch live online prices in Online Mode, or sync verified localStorage catalog prices in Offline Mode
-  const handleRefreshAllCartPrices = async () => {
+  const handleRefreshAllCartPrices = async (forceOnline = false) => {
     if (isRefreshingPrices) return;
+    if (forceOnline && dataMode !== 'online') {
+      setDataMode('online');
+    }
     if (cart.length === 0) {
       setPriceStatusMessage(
         'Your grocery list is empty — add items first, then tap Fetch Online Prices.'
@@ -2199,7 +2201,7 @@ export default function App() {
     setActiveSection('comparator');
     setIsRefreshingPrices(true);
 
-    if (dataMode === 'online') {
+    if (forceOnline || dataMode === 'online') {
       setPriceStatusMessage(
         `Searching live online store prices near ${currentRegion.city}, ${currentRegion.state} (${currentRegion.zip})...`
       );
@@ -3023,7 +3025,7 @@ export default function App() {
             <button
               type="button"
               disabled={isRefreshingPrices}
-              onClick={handleRefreshAllCartPrices}
+              onClick={() => void handleRefreshAllCartPrices(false)}
               className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer ${
                 dataMode === 'online'
                   ? 'text-white bg-slate-900 hover:bg-slate-800 border-slate-900'
@@ -3094,11 +3096,61 @@ export default function App() {
             </button>
           </div>
         </div>
-        {(isRefreshingPrices || fetchingItemId) && priceStatusMessage && (
-          <div className="bg-emerald-50 border-t border-emerald-200 px-3.5 sm:px-6 py-1.5">
-            <div className="max-w-[1360px] mx-auto flex items-center gap-2 text-xs font-medium text-emerald-900">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700 shrink-0" />
-              <span className="truncate">{priceStatusMessage}</span>
+        {(isRefreshingPrices || fetchingItemId || priceStatusMessage) && (
+          <div
+            className={`border-t px-3.5 sm:px-6 py-1.5 ${
+              priceStatusMessage && /failed|error|timed out|unable|unexpected|no exact published/i.test(priceStatusMessage) && !isRefreshingPrices && !fetchingItemId
+                ? 'bg-amber-50 border-amber-200 text-amber-950'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+            }`}
+          >
+            <div className="max-w-[1360px] mx-auto flex items-center justify-between gap-2 text-xs font-medium">
+              <div className="flex items-center gap-2 min-w-0">
+                {isRefreshingPrices || fetchingItemId ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700 shrink-0" />
+                ) : (
+                  <Globe className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                )}
+                <span className="truncate">
+                  {priceStatusMessage || 'Searching live online prices...'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {!isRefreshingPrices &&
+                  !fetchingItemId &&
+                  dataMode === 'offline' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRefreshAllCartPrices(true)}
+                      className="px-2 py-0.5 text-[11px] font-semibold bg-emerald-700 text-white rounded hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
+                    >
+                      Switch to Online & Fetch
+                    </button>
+                  )}
+                {!isRefreshingPrices &&
+                  !fetchingItemId &&
+                  dataMode === 'online' &&
+                  priceStatusMessage &&
+                  /failed|error|timed out|unable|unexpected/i.test(priceStatusMessage) && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRefreshAllCartPrices(true)}
+                      className="px-2 py-0.5 text-[11px] font-semibold bg-amber-900 text-white rounded hover:bg-amber-800 cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  )}
+                {!isRefreshingPrices && !fetchingItemId && (
+                  <button
+                    type="button"
+                    onClick={() => setPriceStatusMessage(null)}
+                    aria-label="Dismiss status banner"
+                    className="p-0.5 text-slate-500 hover:text-slate-900 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}

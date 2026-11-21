@@ -675,22 +675,42 @@ export async function fetchOnlinePricesViaRouter(
   }, 45000);
 
   try {
+    const isAbsoluteUrl = /^https?:\/\//i.test(apiEndpoint);
     const response = await fetch(apiEndpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      credentials: isAbsoluteUrl ? 'include' : 'same-origin',
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
     clearTimeout(timeoutId);
 
-    const raw = await response.json().catch(() => ({}));
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    const rawText = await response.text().catch(() => '');
+    let raw: any = null;
+    try {
+      raw = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      raw = null;
+    }
+
     if (!response.ok) {
       return {
         ok: false,
         error:
           typeof raw?.error === 'string' && raw.error
             ? raw.error
-            : 'Unable to fetch live online prices right now.',
+            : `Online pricing service returned HTTP ${response.status}. Please try again.`,
+      };
+    }
+
+    if (!raw || typeof raw !== 'object' || (!contentType.includes('json') && !Array.isArray(raw.items))) {
+      return {
+        ok: false,
+        error: 'Online pricing endpoint returned an unexpected non-JSON response. Reload the page and retry.',
       };
     }
 
@@ -731,8 +751,8 @@ export async function fetchOnlinePricesViaRouter(
     return {
       ok: false,
       error: isAbort
-        ? 'Online price lookup timed out—try fetching fewer items or retry.'
-        : 'Network unavailable—switch to Offline Mode or check your connection.',
+        ? 'Online price lookup timed out—tap Fetch Online Prices to retry.'
+        : `Network error reaching online pricing service (${err?.message || 'connection failed'}).`,
     };
   }
 }

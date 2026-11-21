@@ -15,6 +15,8 @@ const ALLOWED_CORS_ORIGINS = new Set<string>([
   'https://localhost',
   'http://localhost',
   'capacitor://localhost',
+  'https://ais-dev-qowygau5tet223fm2t22im-244351681856.us-west2.run.app',
+  'https://ais-pre-qowygau5tet223fm2t22im-244351681856.us-west2.run.app',
 ]);
 if (process.env.APP_URL) {
   try {
@@ -39,6 +41,7 @@ app.use((req, res, next) => {
 
   if (origin && (ALLOWED_CORS_ORIGINS.has(origin) || isSameHostOrigin)) {
     res.header('Access-Control-Allow-Origin', origin);
+    res.header('Access-Control-Allow-Credentials', 'true');
     res.header('Vary', 'Origin');
     res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
@@ -96,27 +99,38 @@ async function generateWithFallback(
   );
   let lastError: unknown = null;
   for (const modelName of candidates) {
-    try {
-      const nextConfig: Record<string, any> = { ...(params.config || {}) };
-      if (options?.fastMode) {
-        if (modelName.startsWith('gemini-2.5')) {
-          nextConfig.thinkingConfig = { thinkingBudget: 0 };
-        } else if (modelName.startsWith('gemini-4')) {
-          nextConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-        }
+    const nextConfig: Record<string, any> = { ...(params.config || {}) };
+    if (options?.fastMode) {
+      if (modelName.startsWith('gemini-2.5')) {
+        nextConfig.thinkingConfig = { thinkingBudget: 0 };
+      } else if (modelName.startsWith('gemini-4')) {
+        nextConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
       }
-      return await ai.models.generateContent({
-        ...params,
-        config: nextConfig,
-        model: modelName,
-      });
-    } catch (err: unknown) {
-      console.error(
-        `Gemini call failed for model "${modelName}":`,
-        (err as any)?.status || '',
-        (err as any)?.message || err
-      );
-      lastError = err;
+    }
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await ai.models.generateContent({
+          ...params,
+          config: nextConfig,
+          model: modelName,
+        });
+      } catch (err: unknown) {
+        const status = Number((err as any)?.status || (err as any)?.code || 0);
+        const msg = String((err as any)?.message || err);
+        console.error(
+          `Gemini call failed for model "${modelName}" (attempt ${attempt + 1}):`,
+          status || '',
+          msg
+        );
+        lastError = err;
+        // Brief backoff retry once on transient 429/503 for primary model before falling back
+        if (attempt === 0 && modelName === preferredModel && (status === 429 || status === 503 || /RESOURCE_EXHAUSTED/i.test(msg))) {
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+          continue;
+        }
+        break;
+      }
     }
   }
   throw lastError;
@@ -927,7 +941,62 @@ RULES:
     }
 
     const rawText = (response.text || '').replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
-    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+
+    const extractJsonCandidate = (text: string): any | null => {
+      const cleaned = text.trim();
+      if (!cleaned) return null;
+      const tryParse = (str: string) => {
+        try {
+          return JSON.parse(str);
+        } catch {
+          try {
+            // Strip trailing commas before } or ]
+            return JSON.parse(str.replace(/,\s*([}\]])/g, '$1'));
+          } catch {
+            return null;
+          }
+        }
+      };
+
+      const direct = tryParse(cleaned);
+      if (direct !== null) return direct;
+
+      // Scan for first balanced JSON object or array
+      const startIdx = cleaned.search(/[\{\[]/);
+      if (startIdx === -1) return null;
+      const openChar = cleaned[startIdx];
+      const closeChar = openChar === '{' ? '}' : ']';
+      let depth = 0;
+      let inString = false;
+      let escaped = false;
+      for (let i = startIdx; i < cleaned.length; i++) {
+        const ch = cleaned[i];
+        if (escaped) {
+          escaped = false;
+          continue;
+        }
+        if (ch === '\\' && inString) {
+          escaped = true;
+          continue;
+        }
+        if (ch === '"') {
+          inString = !inString;
+          continue;
+        }
+        if (inString) continue;
+        if (ch === openChar) depth += 1;
+        else if (ch === closeChar) {
+          depth -= 1;
+          if (depth === 0) {
+            const slice = cleaned.slice(startIdx, i + 1);
+            const parsedSlice = tryParse(slice);
+            if (parsedSlice !== null) return parsedSlice;
+            break;
+          }
+        }
+      }
+      return null;
+    };
 
     const normalizeKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
     const resolveStoreId = (rawKey: string): string | null => {
@@ -945,29 +1014,49 @@ RULES:
       );
       return fuzzy ? fuzzy.id : null;
     };
-    const resolveItemId = (row: any): string | null => {
-      const candidateId = typeof row?.itemId === 'string' ? row.itemId.trim() : '';
-      const candidateName = typeof row?.name === 'string' ? row.name.trim() : '';
-      const exact = sanitizedItems.find((it) => it.id === candidateId);
-      if (exact) return exact.id;
-      const normId = normalizeKey(candidateId);
-      const normName = normalizeKey(candidateName);
-      const fuzzy = sanitizedItems.find((it) => {
-        const itNormId = normalizeKey(it.id);
-        const itNormName = normalizeKey(it.name);
-        return (
-          (normId && (itNormId === normId || itNormName === normId || itNormName.includes(normId))) ||
-          (normName && (itNormName === normName || itNormName.includes(normName) || normName.includes(itNormName)))
-        );
-      });
-      return fuzzy ? fuzzy.id : null;
+    const resolveItemId = (row: any, fallbackKey?: string): string | null => {
+      const candidateIds = [
+        row?.itemId,
+        row?.id,
+        fallbackKey,
+      ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+      const candidateNames = [
+        row?.name,
+        row?.itemName,
+        row?.item,
+        fallbackKey,
+      ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+
+      for (const cid of candidateIds) {
+        const exact = sanitizedItems.find((it) => it.id === cid.trim());
+        if (exact) return exact.id;
+      }
+
+      const normCandidates = [...candidateIds, ...candidateNames]
+        .map((c) => normalizeKey(c))
+        .filter(Boolean);
+
+      for (const norm of normCandidates) {
+        const fuzzy = sanitizedItems.find((it) => {
+          const itNormId = normalizeKey(it.id);
+          const itNormName = normalizeKey(it.name);
+          return (
+            itNormId === norm ||
+            itNormName === norm ||
+            itNormName.includes(norm) ||
+            norm.includes(itNormName)
+          );
+        });
+        if (fuzzy) return fuzzy.id;
+      }
+      return null;
     };
 
     const fetchedAt = new Date().toISOString();
     let verifiedPriceCount = 0;
-    const sanitizedResults: Array<{
-      itemId: string;
-      prices: Record<
+    const sanitizedResultsMap = new Map<
+      string,
+      Record<
         string,
         {
           price: number;
@@ -976,103 +1065,194 @@ RULES:
           sourceLabel: string;
           sourceUrl?: string;
         }
-      >;
-    }> = [];
+      >
+    >();
 
-    if (jsonMatch) {
-      try {
-        const parsed = JSON.parse(jsonMatch[0]);
-        const rawResults = Array.isArray(parsed?.results)
-          ? parsed.results
-          : Array.isArray(parsed)
-          ? parsed
-          : [];
+    const ingestParsedPayload = (parsed: any) => {
+      if (!parsed || typeof parsed !== 'object') return;
 
-        for (const row of rawResults) {
-          const matchedItemId = resolveItemId(row);
-          if (!matchedItemId) continue;
+      let rows: Array<{ row: any; fallbackKey?: string }> = [];
+      if (Array.isArray(parsed)) {
+        rows = parsed.map((row) => ({ row }));
+      } else if (Array.isArray(parsed.results)) {
+        rows = parsed.results.map((row: any) => ({ row }));
+      } else if (Array.isArray(parsed.items)) {
+        rows = parsed.items.map((row: any) => ({ row }));
+      } else if (Array.isArray(parsed.prices)) {
+        rows = parsed.prices.map((row: any) => ({ row }));
+      } else {
+        // Handle keyed object map: { "milk-whole-gal": { "walmart": 3.12 } } or { "milk-whole-gal": { prices: { ... } } }
+        rows = Object.entries(parsed).map(([key, val]) => ({
+          row: val && typeof val === 'object' ? val : {},
+          fallbackKey: key,
+        }));
+      }
 
-          const rawPrices =
-            row.prices && typeof row.prices === 'object' && !Array.isArray(row.prices)
-              ? row.prices
-              : {};
-          const cleanPrices: Record<
-            string,
-            {
-              price: number;
-              loyaltyPrice: number;
-              promoLabel: string;
-              sourceLabel: string;
-              sourceUrl?: string;
-            }
-          > = {};
+      for (const { row, fallbackKey } of rows) {
+        if (!row || typeof row !== 'object') continue;
+        const matchedItemId = resolveItemId(row, fallbackKey);
+        if (!matchedItemId) continue;
 
-          for (const [rawStoreKey, val] of Object.entries(rawPrices as Record<string, any>)) {
-            const storeId = resolveStoreId(rawStoreKey);
-            if (!storeId || val === null || val === undefined) continue;
+        const rawPrices =
+          row.prices && typeof row.prices === 'object' && !Array.isArray(row.prices)
+            ? row.prices
+            : row;
 
-            const isObj = typeof val === 'object' && !Array.isArray(val);
-            const priceSource = isObj ? val.price : val;
-            const rawNum =
-              typeof priceSource === 'number'
-                ? priceSource
-                : typeof priceSource === 'string'
-                ? parseFloat(priceSource.replace(/[^0-9.]/g, ''))
-                : NaN;
-            if (!Number.isFinite(rawNum) || rawNum < 0.05 || rawNum > 999.99) continue;
+        const cleanPrices = sanitizedResultsMap.get(matchedItemId) || {};
 
-            const priceCents = Math.round(rawNum * 100);
-            const cleanPrice = Number((priceCents / 100).toFixed(2));
+        for (const [rawStoreKey, val] of Object.entries(rawPrices as Record<string, any>)) {
+          if (['itemId', 'id', 'name', 'itemName', 'item', 'unit', 'prices'].includes(rawStoreKey)) {
+            continue;
+          }
+          const storeId = resolveStoreId(rawStoreKey);
+          if (!storeId || val === null || val === undefined) continue;
 
-            const loyaltySource = isObj ? val.loyaltyPrice : null;
-            const rawLoyalty =
-              typeof loyaltySource === 'number'
-                ? loyaltySource
-                : typeof loyaltySource === 'string'
-                ? parseFloat(loyaltySource.replace(/[^0-9.]/g, ''))
-                : NaN;
-            const cleanLoyalty =
-              Number.isFinite(rawLoyalty) && rawLoyalty >= 0.05 && rawLoyalty <= cleanPrice
-                ? Number((Math.round(rawLoyalty * 100) / 100).toFixed(2))
-                : cleanPrice;
+          const isObj = typeof val === 'object' && !Array.isArray(val);
+          const priceSource = isObj
+            ? val.price ?? val.regularPrice ?? val.currentPrice ?? val.unitPrice ?? val.usd
+            : val;
+          const rawNum =
+            typeof priceSource === 'number'
+              ? priceSource
+              : typeof priceSource === 'string'
+              ? parseFloat(priceSource.replace(/[^0-9.]/g, ''))
+              : NaN;
+          if (!Number.isFinite(rawNum) || rawNum < 0.05 || rawNum > 999.99) continue;
 
-            const safeUrl = isObj ? sanitizeHttpUrl(val.sourceUrl) : undefined;
-            const sourceLabel =
-              isObj && typeof val.sourceLabel === 'string' && val.sourceLabel.trim()
-                ? val.sourceLabel.trim().slice(0, 60)
-                : safeUrl
-                ? new URL(safeUrl).hostname.replace(/^www\./, '')
-                : 'Online Source';
-            const promoLabel =
-              isObj && typeof val.promoLabel === 'string' && val.promoLabel.trim()
-                ? val.promoLabel.trim().slice(0, 60)
-                : 'Online Verified';
+          const priceCents = Math.round(rawNum * 100);
+          const cleanPrice = Number((priceCents / 100).toFixed(2));
 
-            cleanPrices[storeId] = {
-              price: cleanPrice,
-              loyaltyPrice: cleanLoyalty,
-              promoLabel,
-              sourceLabel,
-              ...(safeUrl ? { sourceUrl: safeUrl } : {}),
-            };
-            if (safeUrl && !seenUrls.has(safeUrl) && groundingSources.length < 20) {
-              seenUrls.add(safeUrl);
-              groundingSources.push({ title: sourceLabel, uri: safeUrl });
-            }
+          const loyaltySource = isObj ? val.loyaltyPrice ?? val.salePrice ?? val.memberPrice : null;
+          const rawLoyalty =
+            typeof loyaltySource === 'number'
+              ? loyaltySource
+              : typeof loyaltySource === 'string'
+              ? parseFloat(loyaltySource.replace(/[^0-9.]/g, ''))
+              : NaN;
+          const cleanLoyalty =
+            Number.isFinite(rawLoyalty) && rawLoyalty >= 0.05 && rawLoyalty <= cleanPrice
+              ? Number((Math.round(rawLoyalty * 100) / 100).toFixed(2))
+              : cleanPrice;
+
+          const safeUrl = isObj ? sanitizeHttpUrl(val.sourceUrl ?? val.url) : undefined;
+          const sourceLabel =
+            isObj && typeof val.sourceLabel === 'string' && val.sourceLabel.trim()
+              ? val.sourceLabel.trim().slice(0, 60)
+              : safeUrl
+              ? new URL(safeUrl).hostname.replace(/^www\./, '')
+              : groundingSources[0]?.title || 'Online Source';
+          const promoLabel =
+            isObj && typeof val.promoLabel === 'string' && val.promoLabel.trim()
+              ? val.promoLabel.trim().slice(0, 60)
+              : 'Online Verified';
+
+          if (!cleanPrices[storeId]) {
             verifiedPriceCount += 1;
           }
-
-          if (Object.keys(cleanPrices).length > 0) {
-            sanitizedResults.push({
-              itemId: matchedItemId,
-              prices: cleanPrices,
-            });
+          cleanPrices[storeId] = {
+            price: cleanPrice,
+            loyaltyPrice: cleanLoyalty,
+            promoLabel,
+            sourceLabel,
+            ...(safeUrl ? { sourceUrl: safeUrl } : {}),
+          };
+          if (safeUrl && !seenUrls.has(safeUrl) && groundingSources.length < 20) {
+            seenUrls.add(safeUrl);
+            groundingSources.push({ title: sourceLabel, uri: safeUrl });
           }
         }
-      } catch (parseErr: any) {
-        console.error('Online Price JSON Parse Error:', parseErr?.message || parseErr);
+
+        if (Object.keys(cleanPrices).length > 0) {
+          sanitizedResultsMap.set(matchedItemId, cleanPrices);
+        }
+      }
+    };
+
+    const parsedPrimary = extractJsonCandidate(rawText);
+    if (parsedPrimary) {
+      ingestParsedPayload(parsedPrimary);
+    }
+
+    // Fallback structured extraction pass ONLY if search returned prose with dollar amounts
+    // that wasn't formatted as JSON (strictly extracts only numbers already in rawText; zero invention)
+    if (verifiedPriceCount === 0 && /\$\s*\d+(?:\.\d{1,2})?/.test(rawText)) {
+      try {
+        const extractAi = getAiClient();
+        const extractResp = await generateWithFallback(
+          extractAi,
+          'gemini-2.5-flash',
+          {
+            contents: `Extract ONLY explicit USD store prices already mentioned in the search notes below into JSON. Never guess or invent prices not explicitly written in the notes.
+
+ALLOWED STORES:
+${storeListText}
+
+ALLOWED ITEMS:
+${itemListText}
+
+SEARCH NOTES:
+${rawText.slice(0, 8000)}`,
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  results: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        itemId: { type: Type.STRING },
+                        entries: {
+                          type: Type.ARRAY,
+                          items: {
+                            type: Type.OBJECT,
+                            properties: {
+                              storeId: { type: Type.STRING },
+                              price: { type: Type.NUMBER },
+                              loyaltyPrice: { type: Type.NUMBER, nullable: true },
+                              promoLabel: { type: Type.STRING, nullable: true },
+                              sourceLabel: { type: Type.STRING, nullable: true },
+                              sourceUrl: { type: Type.STRING, nullable: true },
+                            },
+                            required: ['storeId', 'price'],
+                          },
+                        },
+                      },
+                      required: ['itemId', 'entries'],
+                    },
+                  },
+                },
+                required: ['results'],
+              },
+            },
+          },
+          { fastMode: true }
+        );
+        const extracted = extractJsonCandidate(extractResp.text || '');
+        if (extracted && Array.isArray(extracted.results)) {
+          const normalizedRows = extracted.results.map((r: any) => {
+            const pricesObj: Record<string, any> = {};
+            if (Array.isArray(r.entries)) {
+              for (const ent of r.entries) {
+                if (ent && typeof ent.storeId === 'string') {
+                  pricesObj[ent.storeId] = ent;
+                }
+              }
+            }
+            return { itemId: r.itemId, prices: pricesObj };
+          });
+          ingestParsedPayload({ results: normalizedRows });
+        }
+      } catch (extractErr: any) {
+        console.error('Online Price Fallback Extraction Error:', extractErr?.message || extractErr);
       }
     }
+
+    const sanitizedResults = Array.from(sanitizedResultsMap.entries()).map(([itemId, prices]) => ({
+      itemId,
+      prices,
+    }));
 
     return res.json({
       zipCode: cleanZip,
