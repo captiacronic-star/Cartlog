@@ -31,6 +31,9 @@ import {
   Settings2,
   BookOpen,
   Receipt,
+  Globe,
+  WifiOff,
+  ExternalLink,
 } from 'lucide-react';
 import {
   GROCERY_CATALOG,
@@ -63,6 +66,8 @@ import {
   compressImageToGrayscaleBase64,
   compressVideoFrameToGrayscaleBase64,
   extractShelfTagViaRouter,
+  fetchOnlinePricesViaRouter,
+  OnlineSourceCitation,
   ExtractedRecipeIngredient,
   GroceryCategoryType,
 } from './utils/aiRouter';
@@ -121,6 +126,7 @@ const STORAGE_KEY_ZIP = 'cartscout_user_zip_v1';
 const STORAGE_KEY_CUSTOM_STORES = 'cartscout_custom_stores_v1';
 const STORAGE_KEY_SELECTED_STORES = 'cartscout_selected_stores_v1';
 const STORAGE_KEY_MAX_BUDGET = 'cartscout_max_budget_v1';
+const STORAGE_KEY_DATA_MODE = 'cartscout_data_mode_v1';
 
 // Helper to parse a typed grocery line (e.g. "2x Milk $3.49", "3 Bananas", or "Eggs x2 @ 2.99")
 function parseSingleRawLine(rawLine: string): {
@@ -584,7 +590,42 @@ export default function App() {
   });
 
   const [isRefreshingPrices, setIsRefreshingPrices] = useState<boolean>(false);
+  const [fetchingItemId, setFetchingItemId] = useState<string | null>(null);
   const [priceStatusMessage, setPriceStatusMessage] = useState<string | null>(null);
+  const [dataMode, setDataMode] = useState<'online' | 'offline'>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_DATA_MODE);
+      if (saved === 'offline' || saved === 'online') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'online';
+  });
+  const [isDeviceOnline, setIsDeviceOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [onlineSources, setOnlineSources] = useState<OnlineSourceCitation[]>([]);
+  const [lastOnlineSyncAt, setLastOnlineSyncAt] = useState<string | null>(null);
+  const [showOnlineSources, setShowOnlineSources] = useState<boolean>(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_DATA_MODE, dataMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [dataMode]);
+
+  useEffect(() => {
+    const handleOnline = () => setIsDeviceOnline(true);
+    const handleOffline = () => setIsDeviceOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   // Persist cart & ZIP to localStorage
   useEffect(() => {
@@ -1951,11 +1992,177 @@ export default function App() {
     setPriceStatusMessage(`Saved verified shelf prices for ${cleanName}.`);
   };
 
-  // Sync cart items with any verified user-entered prices stored in catalogItems (never guesses or fabricates prices)
-  const handleRefreshAllCartPrices = () => {
+  // Fetch live online grocery prices via Google Search Grounding (Online Mode only)
+  // Strictly merges ONLY verified non-zero online prices returned by live search sources; never fabricates missing prices.
+  const fetchOnlinePricesForItems = async (targetItems: GroceryCatalogItem[]) => {
+    if (targetItems.length === 0) return;
+
+    if (!isDeviceOnline) {
+      setPriceStatusMessage(
+        'Device is offline. Switch to Offline Mode or reconnect to fetch live online store prices.'
+      );
+      return;
+    }
+
+    const storePayload = activeStoreIds.map((id) => {
+      const meta = getStoreMeta(id);
+      return {
+        id,
+        name: meta.name,
+        shortName: meta.shortName,
+      };
+    });
+
+    // Batch in groups of 8 items so live search grounding remains fast and accurate
+    const batchSize = 8;
+    let totalVerifiedMatches = 0;
+    const mergedResultsMap = new Map<
+      string,
+      Record<
+        string,
+        {
+          price: number;
+          loyaltyPrice: number;
+          promoLabel: string;
+          sourceLabel: string;
+          sourceUrl?: string;
+        }
+      >
+    >();
+    const collectedSources: OnlineSourceCitation[] = [];
+    const seenSourceUris = new Set<string>();
+    let lastError: string | null = null;
+    let latestFetchedAt = new Date().toISOString();
+
+    for (let i = 0; i < targetItems.length; i += batchSize) {
+      const batch = targetItems.slice(i, i + batchSize);
+      const res = await fetchOnlinePricesViaRouter(
+        {
+          zipCode: currentRegion.zip,
+          city: currentRegion.city,
+          state: currentRegion.state,
+          stores: storePayload,
+          items: batch.map((it) => ({
+            id: it.id,
+            name: it.name,
+            unit: it.unit,
+          })),
+        },
+        getApiEndpoint('/api/fetch-online-prices')
+      );
+
+      if (!res.ok || !res.data) {
+        lastError = res.error || 'Could not reach online pricing sources.';
+        continue;
+      }
+
+      latestFetchedAt = res.data.fetchedAt || latestFetchedAt;
+      totalVerifiedMatches += res.data.verifiedPriceCount;
+
+      res.data.items.forEach((row) => {
+        mergedResultsMap.set(row.itemId, row.prices);
+      });
+
+      res.data.groundingSources.forEach((src) => {
+        if (!seenSourceUris.has(src.uri)) {
+          seenSourceUris.add(src.uri);
+          collectedSources.push(src);
+        }
+      });
+    }
+
+    if (mergedResultsMap.size > 0) {
+      const applyOnlinePricesToItem = (item: GroceryCatalogItem): GroceryCatalogItem => {
+        const matchedStores = mergedResultsMap.get(item.id);
+        if (!matchedStores) return item;
+        const nextPrices: Record<string, StorePricingEntry> = { ...item.prices };
+        for (const [storeId, onlineMatch] of Object.entries(matchedStores)) {
+          const baseCents = toCents(onlineMatch.price);
+          if (baseCents <= 0) continue;
+          const loyaltyCents =
+            toCents(onlineMatch.loyaltyPrice) > 0 &&
+            toCents(onlineMatch.loyaltyPrice) <= baseCents
+              ? toCents(onlineMatch.loyaltyPrice)
+              : baseCents;
+          const existing = getStorePricingEntry(item, storeId);
+          nextPrices[storeId] = {
+            ...existing,
+            basePrice: fromCents(baseCents),
+            loyaltyPrice: fromCents(loyaltyCents),
+            storeBrandPrice: fromCents(loyaltyCents),
+            promoLabel: onlineMatch.promoLabel || 'Online Verified',
+            inStock: true,
+            sourceType: 'online',
+            sourceLabel: onlineMatch.sourceLabel,
+            sourceUrl: onlineMatch.sourceUrl,
+            verifiedAt: latestFetchedAt,
+          };
+        }
+        return {
+          ...item,
+          prices: nextPrices,
+        };
+      };
+
+      setCart((prev) =>
+        prev.map((entry) => ({
+          ...entry,
+          item: applyOnlinePricesToItem(entry.item),
+        }))
+      );
+      setCatalogItems((prev) => prev.map((catItem) => applyOnlinePricesToItem(catItem)));
+    }
+
+    if (collectedSources.length > 0) {
+      setOnlineSources((prev) => {
+        const merged = [...collectedSources];
+        const existingUris = new Set(collectedSources.map((s) => s.uri));
+        prev.forEach((p) => {
+          if (!existingUris.has(p.uri)) {
+            existingUris.add(p.uri);
+            merged.push(p);
+          }
+        });
+        return merged.slice(0, 20);
+      });
+      setLastOnlineSyncAt(latestFetchedAt);
+    }
+
+    if (totalVerifiedMatches > 0) {
+      setPriceStatusMessage(
+        `Fetched ${totalVerifiedMatches} verified online store price${
+          totalVerifiedMatches === 1 ? '' : 's'
+        } for ZIP ${currentRegion.zip} from ${collectedSources.length} web source${
+          collectedSources.length === 1 ? '' : 's'
+        }. Unfound stores remain "No Price Set" ($0.00).`
+      );
+    } else if (lastError) {
+      setPriceStatusMessage(lastError);
+    } else {
+      setPriceStatusMessage(
+        `Searched online sources near ZIP ${currentRegion.zip} — no exact published matches were verified for these items. Tap any store cell to enter a price manually.`
+      );
+    }
+  };
+
+  // Fetch live online prices in Online Mode, or sync verified localStorage catalog prices in Offline Mode
+  const handleRefreshAllCartPrices = async () => {
     if (cart.length === 0 || isRefreshingPrices) return;
     setIsRefreshingPrices(true);
 
+    if (dataMode === 'online') {
+      setPriceStatusMessage(
+        `Searching live online store prices near ${currentRegion.city}, ${currentRegion.state} (${currentRegion.zip})...`
+      );
+      try {
+        await fetchOnlinePricesForItems(cart.map((entry) => entry.item));
+      } finally {
+        setIsRefreshingPrices(false);
+      }
+      return;
+    }
+
+    // Offline Mode: sync cart strictly with verified localStorage catalog prices
     setCart((prev) =>
       prev.map((entry) => {
         const catMatch = catalogItems.find(
@@ -1979,8 +2186,25 @@ export default function App() {
 
     setIsRefreshingPrices(false);
     setPriceStatusMessage(
-      'Synced cart with your verified localStorage store prices. Unpriced stores remain "No Price Set" ($0.00) until entered.'
+      'Offline Mode: Synced cart with your verified localStorage store prices. Switch to Online Mode to fetch live web prices.'
     );
+  };
+
+  const handleFetchSingleItemOnline = async (targetItem: GroceryCatalogItem) => {
+    if (fetchingItemId || isRefreshingPrices) return;
+    if (dataMode !== 'online') {
+      setPriceStatusMessage(
+        'Switch to Online Mode in the top bar to fetch live online prices for this item.'
+      );
+      return;
+    }
+    setFetchingItemId(targetItem.id);
+    setPriceStatusMessage(`Searching online prices for ${targetItem.name}...`);
+    try {
+      await fetchOnlinePricesForItems([targetItem]);
+    } finally {
+      setFetchingItemId(null);
+    }
   };
 
   const handleZipSubmit = (e: React.FormEvent) => {
@@ -2929,7 +3153,53 @@ export default function App() {
               )}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {/* Online Mode vs. Offline Mode Pricing Switcher */}
+              <div
+                className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-lg"
+                role="group"
+                aria-label="Pricing Data Mode"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDataMode('online');
+                    setPriceStatusMessage(
+                      isDeviceOnline
+                        ? 'Online Mode active — click "Fetch Online Prices" to look up live web prices for your active stores.'
+                        : 'Online Mode selected (waiting for internet connection).'
+                    );
+                  }}
+                  title="Online Mode: Look up live published grocery prices and weekly ads from online sources"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    dataMode === 'online'
+                      ? 'bg-emerald-700 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  <span>Online Mode</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDataMode('offline');
+                    setPriceStatusMessage(
+                      'Offline Mode active — using strictly your local manual & scanned prices.'
+                    );
+                  }}
+                  title="Offline Mode: Use only locally saved manual and scanned prices with zero web lookups"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    dataMode === 'offline'
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <WifiOff className="w-3.5 h-3.5" />
+                  <span>Offline Mode</span>
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={() => setShowStoreManager((v) => !v)}
@@ -4459,25 +4729,90 @@ export default function App() {
                       {cart.length > 0 && (
                         <button
                           type="button"
-                          disabled={isRefreshingPrices}
+                          disabled={isRefreshingPrices || (dataMode === 'online' && !isDeviceOnline)}
                           onClick={handleRefreshAllCartPrices}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer ${
+                            dataMode === 'online'
+                              ? 'text-white bg-slate-900 hover:bg-slate-800 border-slate-900'
+                              : 'text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
+                          }`}
+                          title={
+                            dataMode === 'online'
+                              ? 'Search live online grocery sources & weekly ads for your cart items'
+                              : 'Sync cart with locally saved manual/scanned prices'
+                          }
                         >
                           {isRefreshingPrices ? (
                             <>
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              <span>Refreshing Prices...</span>
+                              <span>
+                                {dataMode === 'online'
+                                  ? 'Fetching Online Prices...'
+                                  : 'Syncing Local Prices...'}
+                              </span>
+                            </>
+                          ) : dataMode === 'online' ? (
+                            <>
+                              <Globe className="w-3.5 h-3.5 text-emerald-400" />
+                              <span>Fetch Online Prices</span>
                             </>
                           ) : (
                             <>
                               <RotateCcw className="w-3.5 h-3.5" />
-                              <span>Refresh Store Prices</span>
+                              <span>Sync Local Prices</span>
                             </>
                           )}
                         </button>
                       )}
                     </div>
                   </div>
+
+                  {/* Verified Online Price Sources Citation Bar (shown when Online Mode fetches live web prices) */}
+                  {dataMode === 'online' && onlineSources.length > 0 && (
+                    <div className="pt-2.5 border-t border-slate-100 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2 text-slate-600">
+                          <Globe className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                          <span className="font-semibold text-slate-800">
+                            Verified Online Price Sources ({onlineSources.length})
+                          </span>
+                          {lastOnlineSyncAt && (
+                            <span className="text-[11px] font-mono text-slate-400">
+                              Updated{' '}
+                              {new Date(lastOnlineSyncAt).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowOnlineSources((v) => !v)}
+                          className="text-xs font-semibold text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                        >
+                          {showOnlineSources ? 'Hide Sources' : 'View Sources'}
+                        </button>
+                      </div>
+
+                      {showOnlineSources && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {onlineSources.map((src) => (
+                            <a
+                              key={src.uri}
+                              href={src.uri}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-emerald-50 hover:text-emerald-900 border border-slate-200 hover:border-emerald-300 rounded-md transition-colors max-w-[260px]"
+                            >
+                              <span className="truncate">{src.title}</span>
+                              <ExternalLink className="w-3 h-3 shrink-0 text-slate-400" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Sort Grocery List & Savings Opportunity Filter Bar */}
                   {cart.length > 1 && (
@@ -4960,6 +5295,26 @@ export default function App() {
                               )}
 
                               <div className="flex items-center gap-1">
+                                {dataMode === 'online' && (
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      fetchingItemId === item.id ||
+                                      isRefreshingPrices ||
+                                      !isDeviceOnline
+                                    }
+                                    onClick={() => void handleFetchSingleItemOnline(item)}
+                                    title={`Look up live online prices for ${item.name}`}
+                                    className="px-2 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg inline-flex items-center gap-1 disabled:opacity-50"
+                                  >
+                                    {fetchingItemId === item.id ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700" />
+                                    ) : (
+                                      <Globe className="w-3.5 h-3.5 text-emerald-700" />
+                                    )}
+                                    <span>Online</span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -5529,9 +5884,29 @@ export default function App() {
                                 )}
                               </td>
 
-                              {/* Row Scan, Edit & Delete Actions */}
+                              {/* Row Online Lookup, Scan, Edit & Delete Actions */}
                               <td className="py-3 pl-2 pr-5 text-right">
                                 <div className="inline-flex items-center justify-end gap-1">
+                                  {dataMode === 'online' && (
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        fetchingItemId === item.id ||
+                                        isRefreshingPrices ||
+                                        !isDeviceOnline
+                                      }
+                                      onClick={() => void handleFetchSingleItemOnline(item)}
+                                      title={`Look up live online store prices for ${item.name}`}
+                                      aria-label={`Fetch online prices for ${item.name}`}
+                                      className="p-1.5 text-slate-600 hover:text-emerald-800 hover:bg-emerald-50 rounded-md transition-colors cursor-pointer disabled:opacity-40"
+                                    >
+                                      {fetchingItemId === item.id ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700" />
+                                      ) : (
+                                        <Globe className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => {

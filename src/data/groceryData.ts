@@ -28,6 +28,10 @@ export interface StorePricingEntry {
   storeBrandPrice: number;
   promoLabel?: string;
   inStock: boolean;
+  sourceType?: 'manual' | 'receipt' | 'shelf_tag' | 'online';
+  sourceLabel?: string;
+  sourceUrl?: string;
+  verifiedAt?: string;
 }
 
 export interface GroceryCatalogItem {

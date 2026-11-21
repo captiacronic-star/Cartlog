@@ -719,6 +719,257 @@ CRITICAL RULES:
   });
 });
 
+function sanitizeHttpUrl(rawUrl: unknown): string | undefined {
+  if (typeof rawUrl !== 'string' || rawUrl.trim().length === 0) return undefined;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // ignore malformed URLs
+  }
+  return undefined;
+}
+
+// 7. Live Online Grocery Price Lookup via Google Search Grounding (Online Mode only)
+app.post('/api/fetch-online-prices', async (req, res) => {
+  try {
+    const { zipCode, city, state, stores, items } = req.body ?? {};
+    const cleanZip = String(zipCode || '').replace(/\D/g, '').slice(0, 5) || '37919';
+    const cleanCity = typeof city === 'string' ? city.trim().slice(0, 60) : '';
+    const cleanState = typeof state === 'string' ? state.trim().slice(0, 20) : '';
+
+    if (!Array.isArray(stores) || stores.length === 0) {
+      return res.status(400).json({ error: 'At least one selected store is required.' });
+    }
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'At least one grocery item is required.' });
+    }
+
+    const sanitizedStores = stores
+      .slice(0, 8)
+      .filter((s: any) => s && typeof s.id === 'string' && typeof s.name === 'string')
+      .map((s: any) => ({
+        id: s.id.trim().slice(0, 60),
+        name: s.name.trim().slice(0, 80),
+        shortName:
+          typeof s.shortName === 'string' && s.shortName.trim()
+            ? s.shortName.trim().slice(0, 50)
+            : s.name.trim().slice(0, 50),
+      }))
+      .filter(
+        (s) =>
+          s.id.length > 0 &&
+          s.id !== '__proto__' &&
+          s.id !== 'constructor' &&
+          s.id !== 'prototype'
+      );
+
+    const sanitizedItems = items
+      .slice(0, 12)
+      .filter((it: any) => it && typeof it.id === 'string' && typeof it.name === 'string')
+      .map((it: any) => ({
+        id: it.id.trim().slice(0, 80),
+        name: it.name.trim().slice(0, 120),
+        unit:
+          typeof it.unit === 'string' && it.unit.trim()
+            ? it.unit.trim().slice(0, 60)
+            : '1 Unit',
+      }))
+      .filter((it) => it.id.length > 0 && it.name.length > 0);
+
+    if (sanitizedStores.length === 0 || sanitizedItems.length === 0) {
+      return res.status(400).json({ error: 'Valid stores and grocery items are required.' });
+    }
+
+    const locationLabel = cleanCity && cleanState
+      ? `${cleanCity}, ${cleanState} ${cleanZip}`
+      : `US ZIP ${cleanZip}`;
+
+    const storeListText = sanitizedStores
+      .map((s) => `- storeId: "${s.id}" -> ${s.name}`)
+      .join('\n');
+
+    const itemListText = sanitizedItems
+      .map((it) => `- itemId: "${it.id}" -> ${it.name} (${it.unit})`)
+      .join('\n');
+
+    const prompt = `Use Google Search to look up real, currently published online retail grocery prices and weekly ad deals near ${locationLabel} for the following stores and grocery items.
+
+STORES:
+${storeListText}
+
+ITEMS:
+${itemListText}
+
+STRICT RULES (CRITICAL):
+1. Search live online retailer pages, grocery delivery listings, and weekly circular ads (e.g., walmart.com, foodcity.com, foodlion.com, kroger.com, aldi.us, publix.com, target.com, instacart.com, flipp.com) for each requested store and item.
+2. NEVER guess, estimate, or invent a price. Only include a numeric "price" when you find an actual current published online price for that specific store and item size.
+3. If you cannot verify a real online price for a specific store/item pair from search results, set "price": null.
+4. "price" must be the regular/online unit price in USD (e.g., 3.48) for the listed package size. If a separate loyalty card or weekly ad sale price is published online, include it as "loyaltyPrice" (otherwise null).
+5. Include a short "promoLabel" (e.g., "Online Price", "Weekly Ad", "Rollback", "ValuCard Deal", "MVP Special") and "sourceLabel" (e.g., "Walmart.com", "FoodCity.com", "FoodLion.com", "Flipp Weekly Ad") and "sourceUrl" (the exact https:// URL if available, else null).
+6. Return ONLY valid JSON matching this exact schema (no markdown commentary outside the JSON):
+{
+  "results": [
+    {
+      "itemId": "exact-item-id-from-above",
+      "prices": {
+        "exact-store-id-from-above": {
+          "price": 3.12,
+          "loyaltyPrice": null,
+          "promoLabel": "Online Price",
+          "sourceLabel": "Walmart.com",
+          "sourceUrl": "https://www.walmart.com/..."
+        }
+      }
+    }
+  ]
+}`;
+
+    const ai = getAiClient();
+    const response = await generateWithFallback(ai, 'gemini-4-hydrogen', {
+      contents: prompt,
+      config: {
+        tools: [{ googleSearch: {} }],
+      },
+    });
+
+    // Extract verified grounding web citations returned by Google Search
+    const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+    const seenUrls = new Set<string>();
+    const groundingSources: Array<{ title: string; uri: string }> = [];
+    for (const chunk of groundingChunks as any[]) {
+      const safeUri = sanitizeHttpUrl(chunk?.web?.uri);
+      if (!safeUri || seenUrls.has(safeUri)) continue;
+      seenUrls.add(safeUri);
+      const rawTitle =
+        typeof chunk?.web?.title === 'string' && chunk.web.title.trim()
+          ? chunk.web.title.trim().slice(0, 100)
+          : new URL(safeUri).hostname.replace(/^www\./, '');
+      groundingSources.push({ title: rawTitle, uri: safeUri });
+      if (groundingSources.length >= 20) break;
+    }
+
+    const rawText = response.text || '';
+    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+    const allowedStoreIds = new Set(sanitizedStores.map((s) => s.id));
+    const allowedItemIds = new Set(sanitizedItems.map((it) => it.id));
+
+    const fetchedAt = new Date().toISOString();
+    let verifiedPriceCount = 0;
+    const sanitizedResults: Array<{
+      itemId: string;
+      prices: Record<
+        string,
+        {
+          price: number;
+          loyaltyPrice: number;
+          promoLabel: string;
+          sourceLabel: string;
+          sourceUrl?: string;
+        }
+      >;
+    }> = [];
+
+    if (jsonMatch) {
+      try {
+        const parsed = JSON.parse(jsonMatch[0]);
+        const rawResults = Array.isArray(parsed?.results) ? parsed.results : [];
+
+        for (const row of rawResults) {
+          if (!row || typeof row.itemId !== 'string' || !allowedItemIds.has(row.itemId)) {
+            continue;
+          }
+          const rawPrices =
+            row.prices && typeof row.prices === 'object' && !Array.isArray(row.prices)
+              ? row.prices
+              : {};
+          const cleanPrices: Record<
+            string,
+            {
+              price: number;
+              loyaltyPrice: number;
+              promoLabel: string;
+              sourceLabel: string;
+              sourceUrl?: string;
+            }
+          > = {};
+
+          for (const [storeId, val] of Object.entries(rawPrices as Record<string, any>)) {
+            if (!allowedStoreIds.has(storeId) || !val || typeof val !== 'object') continue;
+            const rawNum =
+              typeof val.price === 'number'
+                ? val.price
+                : typeof val.price === 'string'
+                ? parseFloat(val.price.replace(/[^0-9.]/g, ''))
+                : NaN;
+            if (!Number.isFinite(rawNum) || rawNum < 0.05 || rawNum > 999.99) continue;
+
+            const priceCents = Math.round(rawNum * 100);
+            const cleanPrice = Number((priceCents / 100).toFixed(2));
+
+            const rawLoyalty =
+              typeof val.loyaltyPrice === 'number'
+                ? val.loyaltyPrice
+                : typeof val.loyaltyPrice === 'string'
+                ? parseFloat(val.loyaltyPrice.replace(/[^0-9.]/g, ''))
+                : NaN;
+            const cleanLoyalty =
+              Number.isFinite(rawLoyalty) && rawLoyalty >= 0.05 && rawLoyalty <= cleanPrice
+                ? Number((Math.round(rawLoyalty * 100) / 100).toFixed(2))
+                : cleanPrice;
+
+            const safeUrl = sanitizeHttpUrl(val.sourceUrl);
+            const sourceLabel =
+              typeof val.sourceLabel === 'string' && val.sourceLabel.trim()
+                ? val.sourceLabel.trim().slice(0, 60)
+                : safeUrl
+                ? new URL(safeUrl).hostname.replace(/^www\./, '')
+                : 'Online Source';
+            const promoLabel =
+              typeof val.promoLabel === 'string' && val.promoLabel.trim()
+                ? val.promoLabel.trim().slice(0, 60)
+                : 'Online Verified';
+
+            cleanPrices[storeId] = {
+              price: cleanPrice,
+              loyaltyPrice: cleanLoyalty,
+              promoLabel,
+              sourceLabel,
+              ...(safeUrl ? { sourceUrl: safeUrl } : {}),
+            };
+            verifiedPriceCount += 1;
+          }
+
+          if (Object.keys(cleanPrices).length > 0) {
+            sanitizedResults.push({
+              itemId: row.itemId,
+              prices: cleanPrices,
+            });
+          }
+        }
+      } catch (parseErr: any) {
+        console.error('Online Price JSON Parse Error:', parseErr?.message || parseErr);
+      }
+    }
+
+    return res.json({
+      zipCode: cleanZip,
+      locationLabel,
+      fetchedAt,
+      verifiedPriceCount,
+      items: sanitizedResults,
+      groundingSources,
+    });
+  } catch (error: any) {
+    console.error('Online Price Fetch Error:', error?.message || error);
+    return res.status(500).json({
+      error: 'Could not reach online pricing sources right now. Check your connection or enter prices manually.',
+    });
+  }
+});
+
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

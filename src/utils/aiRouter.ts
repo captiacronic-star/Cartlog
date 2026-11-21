@@ -632,3 +632,109 @@ export async function extractReceiptViaRouter(
   }
 }
 
+export interface OnlineSourceCitation {
+  title: string;
+  uri: string;
+}
+
+export interface OnlineStorePriceMatch {
+  price: number;
+  loyaltyPrice: number;
+  promoLabel: string;
+  sourceLabel: string;
+  sourceUrl?: string;
+}
+
+export interface OnlineItemPriceResult {
+  itemId: string;
+  prices: Record<string, OnlineStorePriceMatch>;
+}
+
+export interface OnlinePriceLookupResponse {
+  zipCode: string;
+  locationLabel: string;
+  fetchedAt: string;
+  verifiedPriceCount: number;
+  items: OnlineItemPriceResult[];
+  groundingSources: OnlineSourceCitation[];
+}
+
+export async function fetchOnlinePricesViaRouter(
+  payload: {
+    zipCode: string;
+    city: string;
+    state: string;
+    stores: Array<{ id: string; name: string; shortName: string }>;
+    items: Array<{ id: string; name: string; unit: string }>;
+  },
+  apiEndpoint: string
+): Promise<{ ok: boolean; data?: OnlinePriceLookupResponse; error?: string }> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => {
+    controller.abort();
+  }, 45000);
+
+  try {
+    const response = await fetch(apiEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+
+    const raw = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return {
+        ok: false,
+        error:
+          typeof raw?.error === 'string' && raw.error
+            ? raw.error
+            : 'Unable to fetch live online prices right now.',
+      };
+    }
+
+    const groundingSources: OnlineSourceCitation[] = Array.isArray(raw?.groundingSources)
+      ? raw.groundingSources.filter(
+          (src: any) =>
+            src &&
+            typeof src.uri === 'string' &&
+            /^https?:\/\//i.test(src.uri) &&
+            typeof src.title === 'string'
+        )
+      : [];
+
+    const items: OnlineItemPriceResult[] = Array.isArray(raw?.items)
+      ? raw.items.filter(
+          (row: any) => row && typeof row.itemId === 'string' && row.prices && typeof row.prices === 'object'
+        )
+      : [];
+
+    return {
+      ok: true,
+      data: {
+        zipCode: typeof raw?.zipCode === 'string' ? raw.zipCode : payload.zipCode,
+        locationLabel:
+          typeof raw?.locationLabel === 'string'
+            ? raw.locationLabel
+            : `${payload.city}, ${payload.state} ${payload.zipCode}`,
+        fetchedAt:
+          typeof raw?.fetchedAt === 'string' ? raw.fetchedAt : new Date().toISOString(),
+        verifiedPriceCount: Number(raw?.verifiedPriceCount) || 0,
+        items,
+        groundingSources,
+      },
+    };
+  } catch (err: any) {
+    clearTimeout(timeoutId);
+    const isAbort = err?.name === 'AbortError';
+    return {
+      ok: false,
+      error: isAbort
+        ? 'Online price lookup timed out—try fetching fewer items or retry.'
+        : 'Network unavailable—switch to Offline Mode or check your connection.',
+    };
+  }
+}
+
+
