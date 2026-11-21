@@ -3,6 +3,14 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  resolveStoreWebsiteConfig,
+  buildStoreItemSearchUrl,
+  isBlockedDeliveryTextOrUrl,
+  isOfficialUrlForStore,
+  isGroundingChunkForStore,
+  isVertexGroundingRedirectUrl,
+} from './src/utils/storeWebsites';
 
 const app = express();
 const PORT = 3000;
@@ -95,7 +103,7 @@ async function generateWithFallback(
   options?: { fastMode?: boolean }
 ) {
   const candidates = Array.from(
-    new Set([preferredModel, 'gemini-2.5-flash', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'])
+    new Set([preferredModel, 'gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-3.1-flash-lite'])
   );
   let lastError: unknown = null;
   for (const modelName of candidates) {
@@ -1001,7 +1009,9 @@ function sanitizeHttpUrl(rawUrl: unknown): string | undefined {
   return undefined;
 }
 
-// 7. Live Online Grocery Price Lookup via Google Search Grounding (Online Mode only)
+// 7. Strict Official-Website Grocery Price Lookup via Per-Store Google Search Grounding (Online Mode only)
+// Searches each selected store's own domain (e.g. site:walmart.com, site:foodcity.com, site:foodlion.com)
+// and rejects third-party delivery markup sites (Instacart, DoorDash, UberEats, Shipt, Grubhub, GoPuff).
 app.post('/api/fetch-online-prices', async (req, res) => {
   try {
     const { zipCode, city, state, stores, items } = req.body ?? {};
@@ -1052,78 +1062,12 @@ app.post('/api/fetch-online-prices', async (req, res) => {
       return res.status(400).json({ error: 'Valid stores and grocery items are required.' });
     }
 
-    const locationLabel = cleanCity && cleanState
-      ? `${cleanCity}, ${cleanState} ${cleanZip}`
-      : `US ZIP ${cleanZip}`;
-
-    const storeListText = sanitizedStores
-      .map((s) => `- storeId: "${s.id}" -> ${s.name}`)
-      .join('\n');
+    const locationLabel =
+      cleanCity && cleanState ? `${cleanCity}, ${cleanState} ${cleanZip}` : `US ZIP ${cleanZip}`;
 
     const itemListText = sanitizedItems
       .map((it) => `- itemId: "${it.id}" -> ${it.name} (${it.unit})`)
       .join('\n');
-
-    const prompt = `Search online grocery stores and weekly ads near ${locationLabel} for current published USD retail prices.
-
-STORES:
-${storeListText}
-
-ITEMS:
-${itemListText}
-
-RULES:
-1. Use Google Search to check current online retailer listings, grocery delivery prices, and weekly ads (e.g., walmart.com, foodcity.com, foodlion.com, kroger.com, aldi.us, publix.com, target.com, instacart.com, doordash.com, flipp.com).
-2. Return ONLY actual published prices found in search results for the listed item & size. Never invent or copy prices across stores. If a store/item price is not found in search results, omit it or set "price": null.
-3. "price" is the regular online USD price (number, e.g. 3.12). Include "loyaltyPrice" only if a lower sale/member price is published (else null).
-4. Return ONLY valid raw JSON (no prose outside JSON):
-{
-  "results": [
-    {
-      "itemId": "exact-itemId-above",
-      "prices": {
-        "exact-storeId-above": {
-          "price": 3.12,
-          "loyaltyPrice": null,
-          "promoLabel": "Online Price",
-          "sourceLabel": "Walmart.com",
-          "sourceUrl": "https://www.walmart.com/..."
-        }
-      }
-    }
-  ]
-}`;
-
-    const ai = getAiClient('v1beta');
-    const response = await generateWithFallback(
-      ai,
-      'gemini-2.5-flash',
-      {
-        contents: prompt,
-        config: {
-          tools: [{ googleSearch: {} }],
-        },
-      },
-      { fastMode: true }
-    );
-
-    // Extract verified grounding web citations returned by Google Search
-    const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-    const seenUrls = new Set<string>();
-    const groundingSources: Array<{ title: string; uri: string }> = [];
-    for (const chunk of groundingChunks as any[]) {
-      const safeUri = sanitizeHttpUrl(chunk?.web?.uri);
-      if (!safeUri || seenUrls.has(safeUri)) continue;
-      seenUrls.add(safeUri);
-      const rawTitle =
-        typeof chunk?.web?.title === 'string' && chunk.web.title.trim()
-          ? chunk.web.title.trim().slice(0, 100)
-          : new URL(safeUri).hostname.replace(/^www\./, '');
-      groundingSources.push({ title: rawTitle, uri: safeUri });
-      if (groundingSources.length >= 20) break;
-    }
-
-    const rawText = (response.text || '').replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
 
     const extractJsonCandidate = (text: string): any | null => {
       const cleaned = text.trim();
@@ -1133,7 +1077,6 @@ RULES:
           return JSON.parse(str);
         } catch {
           try {
-            // Strip trailing commas before } or ]
             return JSON.parse(str.replace(/,\s*([}\]])/g, '$1'));
           } catch {
             return null;
@@ -1144,7 +1087,6 @@ RULES:
       const direct = tryParse(cleaned);
       if (direct !== null) return direct;
 
-      // Scan for first balanced JSON object or array
       const startIdx = cleaned.search(/[\{\[]/);
       if (startIdx === -1) return null;
       const openChar = cleaned[startIdx];
@@ -1182,37 +1124,17 @@ RULES:
     };
 
     const normalizeKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const resolveStoreId = (rawKey: string): string | null => {
-      const exact = sanitizedStores.find((s) => s.id === rawKey);
-      if (exact) return exact.id;
-      const norm = normalizeKey(rawKey);
-      if (!norm) return null;
-      const fuzzy = sanitizedStores.find(
-        (s) =>
-          normalizeKey(s.id) === norm ||
-          normalizeKey(s.shortName) === norm ||
-          normalizeKey(s.name) === norm ||
-          normalizeKey(s.name).includes(norm) ||
-          norm.includes(normalizeKey(s.shortName))
+    const resolveItem = (row: any, fallbackKey?: string) => {
+      const candidateIds = [row?.itemId, row?.id, fallbackKey].filter(
+        (v): v is string => typeof v === 'string' && v.trim().length > 0
       );
-      return fuzzy ? fuzzy.id : null;
-    };
-    const resolveItemId = (row: any, fallbackKey?: string): string | null => {
-      const candidateIds = [
-        row?.itemId,
-        row?.id,
-        fallbackKey,
-      ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
-      const candidateNames = [
-        row?.name,
-        row?.itemName,
-        row?.item,
-        fallbackKey,
-      ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+      const candidateNames = [row?.name, row?.itemName, row?.item, fallbackKey].filter(
+        (v): v is string => typeof v === 'string' && v.trim().length > 0
+      );
 
       for (const cid of candidateIds) {
         const exact = sanitizedItems.find((it) => it.id === cid.trim());
-        if (exact) return exact.id;
+        if (exact) return exact;
       }
 
       const normCandidates = [...candidateIds, ...candidateNames]
@@ -1230,13 +1152,17 @@ RULES:
             norm.includes(itNormName)
           );
         });
-        if (fuzzy) return fuzzy.id;
+        if (fuzzy) return fuzzy;
       }
       return null;
     };
 
+    const ai = getAiClient();
     const fetchedAt = new Date().toISOString();
+    const seenUrls = new Set<string>();
+    const groundingSources: Array<{ title: string; uri: string }> = [];
     let verifiedPriceCount = 0;
+
     const sanitizedResultsMap = new Map<
       string,
       Record<
@@ -1251,126 +1177,130 @@ RULES:
       >
     >();
 
-    const ingestParsedPayload = (parsed: any) => {
-      if (!parsed || typeof parsed !== 'object') return;
+    // Build explicit per-store official-domain directives (including multi-domain chains like foodcity.com + mifoodcity.com)
+    const storeConfigs = sanitizedStores.map((store) => {
+      const websiteCfg = resolveStoreWebsiteConfig(store.id, store.name);
+      const siteClause = websiteCfg
+        ? websiteCfg.domains.map((d) => `site:${d}`).join(' OR ')
+        : store.name;
+      const domainLabel = websiteCfg ? websiteCfg.displayDomain : `${store.name} official website`;
+      return { store, websiteCfg, siteClause, domainLabel };
+    });
 
-      let rows: Array<{ row: any; fallbackKey?: string }> = [];
-      if (Array.isArray(parsed)) {
-        rows = parsed.map((row) => ({ row }));
-      } else if (Array.isArray(parsed.results)) {
-        rows = parsed.results.map((row: any) => ({ row }));
-      } else if (Array.isArray(parsed.items)) {
-        rows = parsed.items.map((row: any) => ({ row }));
-      } else if (Array.isArray(parsed.prices)) {
-        rows = parsed.prices.map((row: any) => ({ row }));
-      } else {
-        // Handle keyed object map: { "milk-whole-gal": { "walmart": 3.12 } } or { "milk-whole-gal": { prices: { ... } } }
-        rows = Object.entries(parsed).map(([key, val]) => ({
-          row: val && typeof val === 'object' ? val : {},
-          fallbackKey: key,
-        }));
-      }
+    const storesBlock = storeConfigs
+      .map(
+        ({ store, siteClause, domainLabel }) =>
+          `- storeId: "${store.id}" -> ${store.name} | Official domain(s): ${domainLabel} | Search filter: (${siteClause})`
+      )
+      .join('\n');
 
-      for (const { row, fallbackKey } of rows) {
-        if (!row || typeof row !== 'object') continue;
-        const matchedItemId = resolveItemId(row, fallbackKey);
-        if (!matchedItemId) continue;
-
-        const rawPrices =
-          row.prices && typeof row.prices === 'object' && !Array.isArray(row.prices)
-            ? row.prices
-            : row;
-
-        const cleanPrices = sanitizedResultsMap.get(matchedItemId) || {};
-
-        for (const [rawStoreKey, val] of Object.entries(rawPrices as Record<string, any>)) {
-          if (['itemId', 'id', 'name', 'itemName', 'item', 'unit', 'prices'].includes(rawStoreKey)) {
-            continue;
-          }
-          const storeId = resolveStoreId(rawStoreKey);
-          if (!storeId || val === null || val === undefined) continue;
-
-          const isObj = typeof val === 'object' && !Array.isArray(val);
-          const priceSource = isObj
-            ? val.price ?? val.regularPrice ?? val.currentPrice ?? val.unitPrice ?? val.usd
-            : val;
-          const rawNum =
-            typeof priceSource === 'number'
-              ? priceSource
-              : typeof priceSource === 'string'
-              ? parseFloat(priceSource.replace(/[^0-9.]/g, ''))
-              : NaN;
-          if (!Number.isFinite(rawNum) || rawNum < 0.05 || rawNum > 999.99) continue;
-
-          const priceCents = Math.round(rawNum * 100);
-          const cleanPrice = Number((priceCents / 100).toFixed(2));
-
-          const loyaltySource = isObj ? val.loyaltyPrice ?? val.salePrice ?? val.memberPrice : null;
-          const rawLoyalty =
-            typeof loyaltySource === 'number'
-              ? loyaltySource
-              : typeof loyaltySource === 'string'
-              ? parseFloat(loyaltySource.replace(/[^0-9.]/g, ''))
-              : NaN;
-          const cleanLoyalty =
-            Number.isFinite(rawLoyalty) && rawLoyalty >= 0.05 && rawLoyalty <= cleanPrice
-              ? Number((Math.round(rawLoyalty * 100) / 100).toFixed(2))
-              : cleanPrice;
-
-          const safeUrl = isObj ? sanitizeHttpUrl(val.sourceUrl ?? val.url) : undefined;
-          const sourceLabel =
-            isObj && typeof val.sourceLabel === 'string' && val.sourceLabel.trim()
-              ? val.sourceLabel.trim().slice(0, 60)
-              : safeUrl
-              ? new URL(safeUrl).hostname.replace(/^www\./, '')
-              : groundingSources[0]?.title || 'Online Source';
-          const promoLabel =
-            isObj && typeof val.promoLabel === 'string' && val.promoLabel.trim()
-              ? val.promoLabel.trim().slice(0, 60)
-              : 'Online Verified';
-
-          if (!cleanPrices[storeId]) {
-            verifiedPriceCount += 1;
-          }
-          cleanPrices[storeId] = {
-            price: cleanPrice,
-            loyaltyPrice: cleanLoyalty,
-            promoLabel,
-            sourceLabel,
-            ...(safeUrl ? { sourceUrl: safeUrl } : {}),
-          };
-          if (safeUrl && !seenUrls.has(safeUrl) && groundingSources.length < 20) {
-            seenUrls.add(safeUrl);
-            groundingSources.push({ title: sourceLabel, uri: safeUrl });
-          }
-        }
-
-        if (Object.keys(cleanPrices).length > 0) {
-          sanitizedResultsMap.set(matchedItemId, cleanPrices);
-        }
-      }
+    const resolveStore = (rawKey: string) => {
+      const exact = storeConfigs.find((s) => s.store.id === rawKey.trim());
+      if (exact) return exact;
+      const norm = normalizeKey(rawKey);
+      if (!norm) return null;
+      return (
+        storeConfigs.find((s) => {
+          const idNorm = normalizeKey(s.store.id);
+          const nameNorm = normalizeKey(s.store.name);
+          const shortNorm = normalizeKey(s.store.shortName);
+          return (
+            idNorm === norm ||
+            nameNorm === norm ||
+            shortNorm === norm ||
+            nameNorm.includes(norm) ||
+            norm.includes(nameNorm)
+          );
+        }) || null
+      );
     };
 
-    const parsedPrimary = extractJsonCandidate(rawText);
-    if (parsedPrimary) {
-      ingestParsedPayload(parsedPrimary);
+    const multiStorePrompt = `Use Google Search to find current USD retail catalog prices on EACH store's OWN official website for the grocery items below (shopper region: ${locationLabel}).
+
+STORES & OFFICIAL WEBSITE FILTERS:
+${storesBlock}
+
+GROCERY ITEMS TO LOOK UP:
+${itemListText}
+
+STRICT RULES:
+1. Run Google Search queries using each store's official site: filter above (for example: site:walmart.com "Whole Milk" 1 gallon price, or (site:foodcity.com OR site:mifoodcity.com) "Whole Milk" price). Do NOT put the ZIP code inside product page search queries because retailer catalog URLs do not contain ZIP codes.
+2. ONLY report prices published on that specific store's official website or official weekly ad. NEVER use third-party delivery apps (Instacart, DoorDash, UberEats, Shipt, Grubhub, GoPuff, Postmates, Mercato) and NEVER copy one store's price onto another store.
+3. ONLY report real USD prices explicitly visible in Google Search results. Never invent, estimate, or guess prices. If a store hides prices behind "See Best Price" or login (such as Food Lion) or no explicit USD price appears in search results, omit that store entry.
+4. "price" is the regular USD retail price (number, e.g. 3.62). Set "loyaltyPrice" only if a lower member/sale price is explicitly published (otherwise null).
+5. Return ONLY valid raw JSON (no markdown fences or commentary):
+{
+  "results": [
+    {
+      "itemId": "exact-itemId-above",
+      "prices": {
+        "walmart": {
+          "price": 3.62,
+          "loyaltyPrice": null,
+          "promoLabel": "Official Site",
+          "sourceLabel": "walmart.com",
+          "sourceUrl": "https://www.walmart.com/ip/..."
+        }
+      }
+    }
+  ]
+}`;
+
+    const response = await generateWithFallback(ai, 'gemini-4-hydrogen', {
+      contents: multiStorePrompt,
+      config: {
+        tools: [{ googleSearch: {} }],
+      },
+    });
+
+    const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+    const officialChunksByStore = new Map<string, Array<{ title: string; uri: string }>>();
+    for (const sc of storeConfigs) {
+      officialChunksByStore.set(sc.store.id, []);
     }
 
-    // Fallback structured extraction pass ONLY if search returned prose with dollar amounts
-    // that wasn't formatted as JSON (strictly extracts only numbers already in rawText; zero invention)
-    if (verifiedPriceCount === 0 && /\$\s*\d+(?:\.\d{1,2})?/.test(rawText)) {
+    for (const chunk of groundingChunks as any[]) {
+      const safeUri = sanitizeHttpUrl(chunk?.web?.uri);
+      if (!safeUri) continue;
+      const rawTitle =
+        typeof chunk?.web?.title === 'string' && chunk.web.title.trim()
+          ? chunk.web.title.trim().slice(0, 100)
+          : new URL(safeUri).hostname.replace(/^www\./, '');
+      if (isBlockedDeliveryTextOrUrl(rawTitle) || isBlockedDeliveryTextOrUrl(safeUri)) {
+        continue;
+      }
+
+      for (const sc of storeConfigs) {
+        if (isGroundingChunkForStore({ title: rawTitle, uri: safeUri }, sc.store.id, sc.store.name)) {
+          officialChunksByStore.get(sc.store.id)!.push({ title: rawTitle, uri: safeUri });
+          if (!seenUrls.has(safeUri) && groundingSources.length < 24) {
+            seenUrls.add(safeUri);
+            groundingSources.push({ title: rawTitle, uri: safeUri });
+          }
+        }
+      }
+    }
+
+    const rawText = (response.text || '')
+      .replace(/```json\s*/gi, '')
+      .replace(/```\s*/g, '')
+      .trim();
+
+    let parsed = extractJsonCandidate(rawText);
+
+    // If grounded search returned prose with dollar amounts instead of JSON, extract ONLY numbers already in rawText
+    if ((!parsed || typeof parsed !== 'object') && /\$\s*\d+(?:\.\d{1,2})?/.test(rawText)) {
       try {
-        const extractAi = getAiClient();
         const extractResp = await generateWithFallback(
-          extractAi,
-          'gemini-2.5-flash',
+          ai,
+          'gemini-4-hydrogen',
           {
-            contents: `Extract ONLY explicit USD store prices already mentioned in the search notes below into JSON. Never guess or invent prices not explicitly written in the notes.
+            contents: `Extract ONLY explicit USD prices already written in the search notes below into JSON. Never invent or guess any price not explicitly written in the notes. Exclude any Instacart/DoorDash/UberEats/Shipt prices.
 
-ALLOWED STORES:
-${storeListText}
+STORES:
+${storesBlock}
 
-ALLOWED ITEMS:
+ITEMS:
 ${itemListText}
 
 SEARCH NOTES:
@@ -1386,23 +1316,14 @@ ${rawText.slice(0, 8000)}`,
                       type: Type.OBJECT,
                       properties: {
                         itemId: { type: Type.STRING },
-                        entries: {
-                          type: Type.ARRAY,
-                          items: {
-                            type: Type.OBJECT,
-                            properties: {
-                              storeId: { type: Type.STRING },
-                              price: { type: Type.NUMBER },
-                              loyaltyPrice: { type: Type.NUMBER, nullable: true },
-                              promoLabel: { type: Type.STRING, nullable: true },
-                              sourceLabel: { type: Type.STRING, nullable: true },
-                              sourceUrl: { type: Type.STRING, nullable: true },
-                            },
-                            required: ['storeId', 'price'],
-                          },
-                        },
+                        storeId: { type: Type.STRING },
+                        price: { type: Type.NUMBER },
+                        loyaltyPrice: { type: Type.NUMBER, nullable: true },
+                        promoLabel: { type: Type.STRING, nullable: true },
+                        sourceLabel: { type: Type.STRING, nullable: true },
+                        sourceUrl: { type: Type.STRING, nullable: true },
                       },
-                      required: ['itemId', 'entries'],
+                      required: ['itemId', 'storeId', 'price'],
                     },
                   },
                 },
@@ -1412,23 +1333,147 @@ ${rawText.slice(0, 8000)}`,
           },
           { fastMode: true }
         );
-        const extracted = extractJsonCandidate(extractResp.text || '');
-        if (extracted && Array.isArray(extracted.results)) {
-          const normalizedRows = extracted.results.map((r: any) => {
-            const pricesObj: Record<string, any> = {};
-            if (Array.isArray(r.entries)) {
-              for (const ent of r.entries) {
-                if (ent && typeof ent.storeId === 'string') {
-                  pricesObj[ent.storeId] = ent;
-                }
-              }
-            }
-            return { itemId: r.itemId, prices: pricesObj };
-          });
-          ingestParsedPayload({ results: normalizedRows });
+        parsed = extractJsonCandidate(extractResp.text || '');
+      } catch {
+        // ignore prose extraction failure
+      }
+    }
+
+    const recordPriceForStore = (
+      matchedItem: (typeof sanitizedItems)[number],
+      sc: (typeof storeConfigs)[number],
+      val: any
+    ) => {
+      if (!val || typeof val !== 'object') return;
+
+      const priceSource =
+        val.price ?? val.regularPrice ?? val.currentPrice ?? val.unitPrice ?? val.usd;
+      const rawNum =
+        typeof priceSource === 'number'
+          ? priceSource
+          : typeof priceSource === 'string'
+          ? parseFloat(priceSource.replace(/[^0-9.]/g, ''))
+          : NaN;
+      if (!Number.isFinite(rawNum) || rawNum < 0.05 || rawNum > 999.99) return;
+
+      const candidateUrl = sanitizeHttpUrl(val.sourceUrl ?? val.url);
+      const isVertexRedirect = isVertexGroundingRedirectUrl(candidateUrl);
+      const cleanCandidateUrl = isVertexRedirect ? undefined : candidateUrl;
+      const candidateLabel =
+        typeof val.sourceLabel === 'string' ? val.sourceLabel.trim().slice(0, 60) : '';
+
+      // Strictly reject third-party delivery markup sources
+      if (
+        isBlockedDeliveryTextOrUrl(cleanCandidateUrl) ||
+        isBlockedDeliveryTextOrUrl(candidateLabel)
+      ) {
+        return;
+      }
+
+      const storeOfficialChunks = officialChunksByStore.get(sc.store.id) || [];
+      const hasOfficialGrounding = storeOfficialChunks.length > 0;
+      const urlMatchesOfficial = cleanCandidateUrl
+        ? isOfficialUrlForStore(cleanCandidateUrl, sc.store.id, sc.store.name)
+        : false;
+
+      if (sc.websiteCfg) {
+        if (cleanCandidateUrl && !urlMatchesOfficial) {
+          return;
         }
-      } catch (extractErr: any) {
-        console.error('Online Price Fallback Extraction Error:', extractErr?.message || extractErr);
+        if (!urlMatchesOfficial && !hasOfficialGrounding) {
+          return;
+        }
+      }
+
+      const priceCents = Math.round(rawNum * 100);
+      const cleanPrice = Number((priceCents / 100).toFixed(2));
+
+      const loyaltySource = val.loyaltyPrice ?? val.salePrice ?? val.memberPrice ?? null;
+      const rawLoyalty =
+        typeof loyaltySource === 'number'
+          ? loyaltySource
+          : typeof loyaltySource === 'string'
+          ? parseFloat(loyaltySource.replace(/[^0-9.]/g, ''))
+          : NaN;
+      const cleanLoyalty =
+        Number.isFinite(rawLoyalty) && rawLoyalty >= 0.05 && rawLoyalty <= cleanPrice
+          ? Number((Math.round(rawLoyalty * 100) / 100).toFixed(2))
+          : cleanPrice;
+
+      const finalUrl = urlMatchesOfficial
+        ? cleanCandidateUrl!
+        : buildStoreItemSearchUrl(sc.store.id, matchedItem.name, sc.store.name);
+
+      const sourceLabel = sc.websiteCfg
+        ? sc.websiteCfg.displayDomain
+        : candidateLabel || sc.store.shortName;
+
+      const promoLabel =
+        typeof val.promoLabel === 'string' &&
+        val.promoLabel.trim() &&
+        !isBlockedDeliveryTextOrUrl(val.promoLabel)
+          ? val.promoLabel.trim().slice(0, 60)
+          : 'Official Site';
+
+      const existingForItem = sanitizedResultsMap.get(matchedItem.id) || {};
+      if (!existingForItem[sc.store.id]) {
+        verifiedPriceCount += 1;
+      }
+      existingForItem[sc.store.id] = {
+        price: cleanPrice,
+        loyaltyPrice: cleanLoyalty,
+        promoLabel,
+        sourceLabel,
+        sourceUrl: finalUrl,
+      };
+      sanitizedResultsMap.set(matchedItem.id, existingForItem);
+
+      if (urlMatchesOfficial && cleanCandidateUrl && !seenUrls.has(cleanCandidateUrl) && groundingSources.length < 24) {
+        seenUrls.add(cleanCandidateUrl);
+        groundingSources.push({ title: sourceLabel, uri: cleanCandidateUrl });
+      }
+    };
+
+    if (parsed && typeof parsed === 'object') {
+      let rows: Array<{ row: any; fallbackKey?: string }> = [];
+      if (Array.isArray(parsed)) {
+        rows = parsed.map((row) => ({ row }));
+      } else if (Array.isArray(parsed.results)) {
+        rows = parsed.results.map((row: any) => ({ row }));
+      } else if (Array.isArray(parsed.items)) {
+        rows = parsed.items.map((row: any) => ({ row }));
+      } else {
+        rows = Object.entries(parsed).map(([key, val]) => ({
+          row: val && typeof val === 'object' ? val : { price: val },
+          fallbackKey: key,
+        }));
+      }
+
+      for (const { row, fallbackKey } of rows) {
+        if (!row || typeof row !== 'object') continue;
+        const matchedItem = resolveItem(row, fallbackKey);
+        if (!matchedItem) continue;
+
+        // Format A: flat row with storeId + price (e.g. from prose extractor)
+        if (typeof row.storeId === 'string' && row.storeId.trim()) {
+          const sc = resolveStore(row.storeId);
+          if (sc) recordPriceForStore(matchedItem, sc, row);
+        }
+
+        // Format B: nested prices map { prices: { walmart: { price: ... }, food_city: ... } }
+        if (row.prices && typeof row.prices === 'object' && !Array.isArray(row.prices)) {
+          for (const [storeKey, val] of Object.entries(row.prices)) {
+            const sc = resolveStore(storeKey);
+            if (sc) recordPriceForStore(matchedItem, sc, val);
+          }
+        } else if (!row.storeId) {
+          // Format C: store keys directly on the row object
+          for (const [storeKey, val] of Object.entries(row)) {
+            if (['itemId', 'id', 'name', 'itemName', 'item', 'unit'].includes(storeKey)) continue;
+            const sc = resolveStore(storeKey);
+            if (sc) recordPriceForStore(matchedItem, sc, val);
+          }
+        }
       }
     }
 

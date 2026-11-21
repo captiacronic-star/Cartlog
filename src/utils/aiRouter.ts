@@ -1,5 +1,10 @@
-import { GoogleGenAI } from '@google/genai';
 import { ExtractedShelfTag, ShelfTagUnitType } from './unitNormalizer';
+import {
+  resolveStoreWebsiteConfig,
+  buildStoreItemSearchUrl,
+  isBlockedDeliveryTextOrUrl,
+  isOfficialUrlForStore,
+} from './storeWebsites';
 
 export const SHELF_TAG_SYSTEM_PROMPT = `You are a strict optical shelf-tag and grocery package number extractor.
 Extract ONLY raw shelf tag and package numbers from the image into the exact JSON schema:
@@ -714,15 +719,22 @@ async function searchSingleStoreItemViaCorsWeb(
   match: OnlineStorePriceMatch | null;
   citation: OnlineSourceCitation | null;
 }> {
+  const websiteCfg = resolveStoreWebsiteConfig(store.id, store.name);
+  const officialDomains = websiteCfg ? websiteCfg.domains : [];
+  const primarySiteFilter = websiteCfg ? `site:${websiteCfg.displayDomain}` : store.shortName;
   const primaryTerm = simplifyGrocerySearchTerm(item.name, item.unit, 'full');
   const nameOnlyTerm = simplifyGrocerySearchTerm(item.name, item.unit, 'name_only');
   const shortTerm = simplifyGrocerySearchTerm(item.name, item.unit, 'ultra_short');
+  const secondaryDomainQueries = officialDomains
+    .slice(1)
+    .map((dom) => `site:${dom} ${nameOnlyTerm || primaryTerm} $`);
   const queries = Array.from(
     new Set(
       [
-        `${store.shortName} ${primaryTerm} price $`,
-        nameOnlyTerm ? `${store.shortName} ${nameOnlyTerm} price $` : '',
-        shortTerm ? `${store.shortName} ${shortTerm} price $` : '',
+        `${primarySiteFilter} ${primaryTerm} $`,
+        ...secondaryDomainQueries,
+        nameOnlyTerm ? `${primarySiteFilter} ${nameOnlyTerm} $` : '',
+        shortTerm ? `${primarySiteFilter} ${shortTerm} $` : '',
       ].filter(Boolean)
     )
   );
@@ -753,9 +765,6 @@ async function searchSingleStoreItemViaCorsWeb(
 
         if (priceMatches.length === 0) continue;
 
-        const priceCents = Math.round(priceMatches[0] * 100);
-        const cleanPrice = Number((priceCents / 100).toFixed(2));
-
         let resolvedUrl = titleLinkMatch ? titleLinkMatch[2].trim() : '';
         const uddgMatch = resolvedUrl.match(/[?&]uddg=([^&)\s]+)/);
         if (uddgMatch) {
@@ -768,34 +777,41 @@ async function searchSingleStoreItemViaCorsWeb(
         const safeUrl = sanitizeHttpUrlClient(resolvedUrl);
         const rawTitle = titleLinkMatch
           ? titleLinkMatch[1].replace(/\s+/g, ' ').trim().slice(0, 75)
-          : `${store.shortName} Online Listing`;
+          : `${store.shortName} Official Site`;
 
-        let domainLabel = store.shortName;
-        if (safeUrl) {
-          try {
-            domainLabel = new URL(safeUrl).hostname.replace(/^www\./, '');
-          } catch {
-            domainLabel = store.shortName;
-          }
+        // Reject third-party delivery apps (Instacart, DoorDash, etc.) and non-official store domains
+        if (
+          isBlockedDeliveryTextOrUrl(safeUrl) ||
+          isBlockedDeliveryTextOrUrl(rawTitle)
+        ) {
+          continue;
+        }
+        if (websiteCfg && !isOfficialUrlForStore(safeUrl, store.id, store.name)) {
+          continue;
         }
 
-        const sourceLabel = rawTitle.length > 0 ? `${domainLabel} · ${rawTitle}`.slice(0, 60) : domainLabel;
+        const priceCents = Math.round(priceMatches[0] * 100);
+        const cleanPrice = Number((priceCents / 100).toFixed(2));
+        const finalUrl = safeUrl || buildStoreItemSearchUrl(store.id, item.name, store.name);
+        const domainLabel = websiteCfg
+          ? websiteCfg.displayDomain
+          : safeUrl
+          ? new URL(safeUrl).hostname.replace(/^www\./, '')
+          : store.shortName;
 
         return {
           storeId: store.id,
           match: {
             price: cleanPrice,
             loyaltyPrice: cleanPrice,
-            promoLabel: 'Online Verified',
-            sourceLabel,
-            ...(safeUrl ? { sourceUrl: safeUrl } : {}),
+            promoLabel: 'Official Site',
+            sourceLabel: domainLabel,
+            sourceUrl: finalUrl,
           },
-          citation: safeUrl
-            ? {
-                title: rawTitle || domainLabel,
-                uri: safeUrl,
-              }
-            : null,
+          citation: {
+            title: rawTitle || domainLabel,
+            uri: finalUrl,
+          },
         };
       }
     } catch {
@@ -865,159 +881,6 @@ async function fetchOnlinePricesViaDirectCorsWeb(payload: {
   };
 }
 
-async function fetchOnlinePricesViaIframeBridge(payload: {
-  zipCode: string;
-  city: string;
-  state: string;
-  stores: Array<{ id: string; name: string; shortName: string }>;
-  items: Array<{ id: string; name: string; unit: string }>;
-}): Promise<{ ok: boolean; data?: OnlinePriceLookupResponse } | null> {
-  if (typeof window === 'undefined') return null;
-  const bridgeKey =
-    (window as any).GEMINI_API_KEY ||
-    (window as any).process?.env?.GEMINI_API_KEY ||
-    '';
-  const isInsideIframe = window.self !== window.top;
-  if (!bridgeKey || (!isInsideIframe && bridgeKey === 'GEMINI_API_KEY')) {
-    return null;
-  }
-
-  try {
-    const locationLabel =
-      payload.city && payload.state
-        ? `${payload.city}, ${payload.state} ${payload.zipCode}`
-        : `US ZIP ${payload.zipCode}`;
-    const storeListText = payload.stores
-      .map((s) => `- storeId: "${s.id}" -> ${s.name}`)
-      .join('\n');
-    const itemListText = payload.items
-      .map((it) => `- itemId: "${it.id}" -> ${it.name} (${it.unit})`)
-      .join('\n');
-
-    const prompt = `Search online grocery stores and weekly ads near ${locationLabel} for current published USD retail prices.
-
-STORES:
-${storeListText}
-
-ITEMS:
-${itemListText}
-
-Return ONLY valid raw JSON (no prose outside JSON) with actual published prices found in search results (omit unfound store prices):
-{
-  "results": [
-    {
-      "itemId": "exact-itemId-above",
-      "prices": {
-        "exact-storeId-above": {
-          "price": 3.12,
-          "loyaltyPrice": null,
-          "promoLabel": "Online Price",
-          "sourceLabel": "Walmart.com",
-          "sourceUrl": "https://www.walmart.com/..."
-        }
-      }
-    }
-  ]
-}`;
-
-    const ai = new GoogleGenAI({ apiKey: bridgeKey, apiVersion: 'v1beta' });
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: prompt,
-      config: {
-        tools: [{ googleSearch: {} }],
-        thinkingConfig: { thinkingBudget: 0 },
-      },
-    });
-
-    const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-    const seenUrls = new Set<string>();
-    const groundingSources: OnlineSourceCitation[] = [];
-    for (const chunk of groundingChunks as any[]) {
-      const safeUri = sanitizeHttpUrlClient(chunk?.web?.uri);
-      if (!safeUri || seenUrls.has(safeUri)) continue;
-      seenUrls.add(safeUri);
-      const rawTitle =
-        typeof chunk?.web?.title === 'string' && chunk.web.title.trim()
-          ? chunk.web.title.trim().slice(0, 100)
-          : new URL(safeUri).hostname.replace(/^www\./, '');
-      groundingSources.push({ title: rawTitle, uri: safeUri });
-    }
-
-    const rawText = (response.text || '')
-      .replace(/```json\s*/gi, '')
-      .replace(/```\s*/g, '')
-      .trim();
-    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return null;
-
-    const parsed = JSON.parse(jsonMatch[0].replace(/,\s*([}\]])/g, '$1'));
-    const rows = Array.isArray(parsed?.results) ? parsed.results : [];
-    const items: OnlineItemPriceResult[] = [];
-    let verifiedPriceCount = 0;
-
-    for (const row of rows) {
-      const matchedItem = payload.items.find((it) => it.id === row?.itemId);
-      if (!matchedItem || !row?.prices || typeof row.prices !== 'object') continue;
-      const cleanPrices: Record<string, OnlineStorePriceMatch> = {};
-      for (const [storeKey, val] of Object.entries(row.prices as Record<string, any>)) {
-        const matchedStore = payload.stores.find(
-          (s) =>
-            s.id === storeKey ||
-            s.shortName.toLowerCase() === storeKey.toLowerCase() ||
-            s.name.toLowerCase() === storeKey.toLowerCase()
-        );
-        if (!matchedStore || !val) continue;
-        const rawNum =
-          typeof val === 'number'
-            ? val
-            : typeof val?.price === 'number'
-            ? val.price
-            : parseFloat(String(val?.price ?? val).replace(/[^0-9.]/g, ''));
-        if (!Number.isFinite(rawNum) || rawNum < 0.05 || rawNum > 999.99) continue;
-        const cleanPrice = Number((Math.round(rawNum * 100) / 100).toFixed(2));
-        const safeUrl = sanitizeHttpUrlClient(val?.sourceUrl);
-        const sourceLabel =
-          typeof val?.sourceLabel === 'string' && val.sourceLabel.trim()
-            ? val.sourceLabel.trim().slice(0, 60)
-            : safeUrl
-            ? new URL(safeUrl).hostname.replace(/^www\./, '')
-            : 'Online Source';
-        cleanPrices[matchedStore.id] = {
-          price: cleanPrice,
-          loyaltyPrice: cleanPrice,
-          promoLabel:
-            typeof val?.promoLabel === 'string' && val.promoLabel.trim()
-              ? val.promoLabel.trim().slice(0, 60)
-              : 'Online Verified',
-          sourceLabel,
-          ...(safeUrl ? { sourceUrl: safeUrl } : {}),
-        };
-        verifiedPriceCount += 1;
-      }
-      if (Object.keys(cleanPrices).length > 0) {
-        items.push({ itemId: matchedItem.id, prices: cleanPrices });
-      }
-    }
-
-    if (verifiedPriceCount === 0) return null;
-
-    return {
-      ok: true,
-      data: {
-        zipCode: payload.zipCode,
-        locationLabel,
-        fetchedAt: new Date().toISOString(),
-        verifiedPriceCount,
-        items,
-        groundingSources,
-      },
-    };
-  } catch {
-    return null;
-  }
-}
-
 export async function fetchOnlinePricesViaRouter(
   payload: {
     zipCode: string;
@@ -1028,89 +891,74 @@ export async function fetchOnlinePricesViaRouter(
   },
   apiEndpoint: string
 ): Promise<{ ok: boolean; data?: OnlinePriceLookupResponse; error?: string }> {
-  // Detect standalone Capacitor Android APK where local origin is localhost without port 3000
-  const isStandaloneApk =
-    typeof window !== 'undefined' &&
-    (window.location.protocol === 'capacitor:' ||
-      window.location.protocol === 'file:' ||
-      (window.location.hostname === 'localhost' && window.location.port !== '3000'));
+  // Tier 1: Call server-side Express Backend (/api/fetch-online-prices) using server-side credentials
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => {
+    controller.abort();
+  }, 45000);
 
-  // Tier 1: Try Express Backend (/api/fetch-online-prices) when running on web server
-  if (!isStandaloneApk) {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => {
-      controller.abort();
-    }, 25000);
+  try {
+    const response = await fetch(apiEndpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      credentials: 'same-origin',
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
 
+    const rawText = await response.text().catch(() => '');
+    let raw: any = null;
     try {
-      const response = await fetch(apiEndpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        credentials: 'same-origin',
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      const rawText = await response.text().catch(() => '');
-      let raw: any = null;
-      try {
-        raw = rawText ? JSON.parse(rawText) : null;
-      } catch {
-        raw = null;
-      }
-
-      if (response.ok && raw && typeof raw === 'object' && Array.isArray(raw.items)) {
-        const groundingSources: OnlineSourceCitation[] = Array.isArray(raw?.groundingSources)
-          ? raw.groundingSources.filter(
-              (src: any) =>
-                src &&
-                typeof src.uri === 'string' &&
-                /^https?:\/\//i.test(src.uri) &&
-                typeof src.title === 'string'
-            )
-          : [];
-
-        const items: OnlineItemPriceResult[] = raw.items.filter(
-          (row: any) =>
-            row && typeof row.itemId === 'string' && row.prices && typeof row.prices === 'object'
-        );
-
-        const verifiedCount = Number(raw?.verifiedPriceCount) || 0;
-        if (verifiedCount > 0 || items.length > 0) {
-          return {
-            ok: true,
-            data: {
-              zipCode: typeof raw?.zipCode === 'string' ? raw.zipCode : payload.zipCode,
-              locationLabel:
-                typeof raw?.locationLabel === 'string'
-                  ? raw.locationLabel
-                  : `${payload.city}, ${payload.state} ${payload.zipCode}`,
-              fetchedAt:
-                typeof raw?.fetchedAt === 'string' ? raw.fetchedAt : new Date().toISOString(),
-              verifiedPriceCount: verifiedCount,
-              items,
-              groundingSources,
-            },
-          };
-        }
-      }
+      raw = rawText ? JSON.parse(rawText) : null;
     } catch {
-      clearTimeout(timeoutId);
-      // Fall through to Tier 2 & Tier 3 when backend is unreachable or blocked by mobile proxy cookies
+      raw = null;
     }
+
+    if (response.ok && raw && typeof raw === 'object' && Array.isArray(raw.items)) {
+      const groundingSources: OnlineSourceCitation[] = Array.isArray(raw?.groundingSources)
+        ? raw.groundingSources.filter(
+            (src: any) =>
+              src &&
+              typeof src.uri === 'string' &&
+              /^https?:\/\//i.test(src.uri) &&
+              typeof src.title === 'string'
+          )
+        : [];
+
+      const items: OnlineItemPriceResult[] = raw.items.filter(
+        (row: any) =>
+          row && typeof row.itemId === 'string' && row.prices && typeof row.prices === 'object'
+      );
+
+      const verifiedCount = Number(raw?.verifiedPriceCount) || 0;
+      if (verifiedCount > 0 || items.length > 0) {
+        return {
+          ok: true,
+          data: {
+            zipCode: typeof raw?.zipCode === 'string' ? raw.zipCode : payload.zipCode,
+            locationLabel:
+              typeof raw?.locationLabel === 'string'
+                ? raw.locationLabel
+                : `${payload.city}, ${payload.state} ${payload.zipCode}`,
+            fetchedAt:
+              typeof raw?.fetchedAt === 'string' ? raw.fetchedAt : new Date().toISOString(),
+            verifiedPriceCount: verifiedCount,
+            items,
+            groundingSources,
+          },
+        };
+      }
+    }
+  } catch {
+    clearTimeout(timeoutId);
+    // Fall through to non-Gemini official-site web fallback when backend is unreachable
   }
 
-  // Tier 2: Try AI Studio Parent Iframe MessageChannel Bridge (works on mobile inside AI Studio iframe even if 3P cookies are blocked)
-  const bridgeResult = await fetchOnlinePricesViaIframeBridge(payload);
-  if (bridgeResult && bridgeResult.ok && bridgeResult.data) {
-    return bridgeResult;
-  }
-
-  // Tier 3: Direct Client-Side CORS Live Web Search (works 100% standalone inside Android APK and mobile browsers without backend server)
+  // Tier 2: Non-Gemini direct official-site web fallback (works when backend is unreachable or offline-packaged)
   try {
     return await fetchOnlinePricesViaDirectCorsWeb(payload);
   } catch (err: any) {

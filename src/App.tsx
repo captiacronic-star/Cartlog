@@ -75,6 +75,10 @@ import {
   ExtractedRecipeIngredient,
   GroceryCategoryType,
 } from './utils/aiRouter';
+import {
+  buildStoreItemSearchUrl,
+  getStoreDisplayDomain,
+} from './utils/storeWebsites';
 import ChatbotDrawer from './components/ChatbotDrawer';
 import ImageStudioModal from './components/ImageStudioModal';
 import RecipeAndReceiptStudio from './components/RecipeAndReceiptStudio';
@@ -2164,9 +2168,9 @@ export default function App() {
       };
     });
 
-    // Split into fast 3-item sequential batches (~6s each) so verified prices populate progressively
-    // without triggering concurrent API rate limits or reverse-proxy timeouts.
-    const batchSize = 3;
+    // Split into 6-item sequential batches so verified official-site prices populate cleanly
+    // while minimizing total API calls and avoiding rate-limit bursts.
+    const batchSize = 6;
     const batches: GroceryCatalogItem[][] = [];
     for (let i = 0; i < targetItems.length; i += batchSize) {
       batches.push(targetItems.slice(i, i + batchSize));
@@ -2322,19 +2326,15 @@ export default function App() {
 
     if (totalVerifiedMatches > 0) {
       setPriceStatusMessage(
-        `Fetched ${totalVerifiedMatches} verified online store price${
+        `Verified ${totalVerifiedMatches} official store-site price${
           totalVerifiedMatches === 1 ? '' : 's'
-        } for ZIP ${currentRegion.zip}${
-          collectedSources.length > 0
-            ? ` from ${collectedSources.length} web source${collectedSources.length === 1 ? '' : 's'}`
-            : ''
-        }. Unfound stores remain "No Price Set" ($0.00).`
+        } for ZIP ${currentRegion.zip} (delivery markups excluded). Use any store's "Check site" link for unindexed items.`
       );
     } else if (lastError) {
       setPriceStatusMessage(`Online price fetch failed: ${lastError}`);
     } else {
       setPriceStatusMessage(
-        `Searched online sources near ZIP ${currentRegion.zip} — no exact published matches were verified for these items. Tap any store cell to enter a price manually.`
+        `Checked official store websites near ZIP ${currentRegion.zip} — no indexed matches found for these items. Tap any store's "Check site" link to view live local pricing.`
       );
     }
   };
@@ -2357,7 +2357,7 @@ export default function App() {
 
     if (forceOnline || dataMode === 'online') {
       setPriceStatusMessage(
-        `Searching live online store prices near ${currentRegion.city}, ${currentRegion.state} (${currentRegion.zip})...`
+        `Checking official store websites near ${currentRegion.city}, ${currentRegion.state} (${currentRegion.zip})...`
       );
       try {
         await fetchOnlinePricesForItems(cart.map((entry) => entry.item));
@@ -5515,11 +5515,29 @@ export default function App() {
                               >
                                 {activeStoreIds.map((sId) => {
                                   const stMeta = getStoreMeta(sId);
+                                  const siteUrl = buildStoreItemSearchUrl(
+                                    sId,
+                                    editForm.name || item.name,
+                                    stMeta.name
+                                  );
+                                  const siteDomain = getStoreDisplayDomain(sId, stMeta.name);
                                   return (
-                                    <div key={sId}>
-                                      <label className="block text-[10px] font-medium text-slate-600 mb-1 truncate">
-                                        {stMeta.shortName} ($)
-                                      </label>
+                                    <div key={sId} className="space-y-1">
+                                      <div className="flex items-center justify-between gap-1">
+                                        <label className="text-[10px] font-medium text-slate-600 truncate">
+                                          {stMeta.shortName} ($)
+                                        </label>
+                                        <a
+                                          href={siteUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          title={`Check ${item.name} on ${siteDomain}`}
+                                          className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-700 hover:underline shrink-0"
+                                        >
+                                          <span>Site</span>
+                                          <ExternalLink className="w-2.5 h-2.5" />
+                                        </a>
+                                      </div>
                                       <input
                                         type="number"
                                         step="0.01"
@@ -5646,9 +5664,14 @@ export default function App() {
                               {activeStoreIds.map((sId) => {
                                 const unitP = pricesByStore[sId] || 0;
                                 const hasPrice = toCents(unitP) > 0;
+                                const pricingEntry = getStorePricingEntry(item, sId);
                                 const isOnlinePrice =
-                                  hasPrice &&
-                                  getStorePricingEntry(item, sId).sourceType === 'online';
+                                  hasPrice && pricingEntry.sourceType === 'online';
+                                const storeMeta = getStoreMeta(sId);
+                                const directSiteUrl =
+                                  (isOnlinePrice && pricingEntry.sourceUrl) ||
+                                  buildStoreItemSearchUrl(sId, item.name, storeMeta.name);
+                                const displayDomain = getStoreDisplayDomain(sId, storeMeta.name);
                                 const totalP = fromCents(calcLineTotalCents(unitP, qty));
                                 const isLowest = hasPrice && cheapestAutoStore === sId;
                                 const isQuickEditing =
@@ -5661,8 +5684,17 @@ export default function App() {
                                       key={sId}
                                       className="p-2 rounded-lg border-2 border-emerald-600 bg-white shadow-sm flex flex-col gap-1.5"
                                     >
-                                      <div className="font-sans text-[10px] font-semibold text-emerald-800 truncate">
-                                        {getStoreMeta(sId).shortName} $/ea
+                                      <div className="font-sans text-[10px] font-semibold text-emerald-800 truncate flex items-center justify-between gap-1">
+                                        <span className="truncate">{storeMeta.shortName} $/ea</span>
+                                        <a
+                                          href={directSiteUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-0.5 text-emerald-700 hover:underline shrink-0"
+                                        >
+                                          <span>Site</span>
+                                          <ExternalLink className="w-2.5 h-2.5" />
+                                        </a>
                                       </div>
                                       <div className="flex items-center gap-1">
                                         <input
@@ -5713,9 +5745,10 @@ export default function App() {
                                 }
 
                                 return (
-                                  <button
+                                  <div
                                     key={sId}
-                                    type="button"
+                                    role="button"
+                                    tabIndex={0}
                                     onClick={() =>
                                       setQuickEditCell({
                                         itemId: item.id,
@@ -5723,8 +5756,18 @@ export default function App() {
                                         value: hasPrice ? unitP.toFixed(2) : '',
                                       })
                                     }
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' || e.key === ' ') {
+                                        e.preventDefault();
+                                        setQuickEditCell({
+                                          itemId: item.id,
+                                          storeId: sId,
+                                          value: hasPrice ? unitP.toFixed(2) : '',
+                                        });
+                                      }
+                                    }}
                                     title="Quick Edit Price: Tap to set exact store price"
-                                    className={`p-2 min-h-[56px] rounded-lg border text-left transition-colors active:scale-[0.98] ${
+                                    className={`p-2 min-h-[68px] rounded-lg border text-left transition-colors cursor-pointer flex flex-col justify-between ${
                                       isLowest
                                         ? 'bg-emerald-50/70 border-emerald-300 text-emerald-950 font-semibold'
                                         : hasPrice
@@ -5732,36 +5775,51 @@ export default function App() {
                                         : 'bg-amber-50/40 border-dashed border-amber-300/80 text-slate-500'
                                     }`}
                                   >
-                                    <div className="font-sans text-[10px] text-slate-500 truncate flex items-center justify-between gap-1">
-                                      <span className="truncate">{getStoreMeta(sId).shortName}</span>
-                                      {isLowest ? (
-                                        <span className="text-emerald-700 font-bold shrink-0">Low</span>
-                                      ) : isOnlinePrice ? (
-                                        <span className="text-emerald-700 font-semibold shrink-0">Web</span>
+                                    <div>
+                                      <div className="font-sans text-[10px] text-slate-500 truncate flex items-center justify-between gap-1">
+                                        <span className="truncate">{storeMeta.shortName}</span>
+                                        {isLowest ? (
+                                          <span className="text-emerald-700 font-bold shrink-0">Low</span>
+                                        ) : isOnlinePrice ? (
+                                          <span className="text-emerald-700 font-semibold shrink-0">Site</span>
+                                        ) : (
+                                          <Pencil className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                                        )}
+                                      </div>
+                                      {hasPrice ? (
+                                        <>
+                                          <div className="text-xs font-bold mt-0.5">
+                                            ${totalP.toFixed(2)}
+                                          </div>
+                                          <div className="text-[10px] text-slate-400">
+                                            ${unitP.toFixed(2)}/ea
+                                          </div>
+                                        </>
                                       ) : (
-                                        <Pencil className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                                        <>
+                                          <div className="text-[10px] font-sans font-semibold text-amber-800 mt-0.5 leading-tight">
+                                            No Price Set
+                                          </div>
+                                          <div className="text-[10px] text-slate-400">
+                                            Tap to enter
+                                          </div>
+                                        </>
                                       )}
                                     </div>
-                                    {hasPrice ? (
-                                      <>
-                                        <div className="text-xs font-bold mt-0.5">
-                                          ${totalP.toFixed(2)}
-                                        </div>
-                                        <div className="text-[10px] text-slate-400">
-                                          ${unitP.toFixed(2)}/ea
-                                        </div>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <div className="text-[10px] font-sans font-semibold text-amber-800 mt-0.5 leading-tight">
-                                          No Price Set
-                                        </div>
-                                        <div className="text-[10px] text-slate-400">
-                                          $0.00 · Tap to set
-                                        </div>
-                                      </>
-                                    )}
-                                  </button>
+                                    <a
+                                      href={directSiteUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      onClick={(e) => e.stopPropagation()}
+                                      title={`Verify ${item.name} directly on ${displayDomain}`}
+                                      className="mt-1 pt-1 border-t border-slate-200/70 font-sans text-[10px] font-semibold text-emerald-800 hover:underline inline-flex items-center gap-0.5 truncate"
+                                    >
+                                      <span className="truncate">
+                                        {isOnlinePrice ? displayDomain : 'Check site'}
+                                      </span>
+                                      <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                                    </a>
+                                  </div>
                                 );
                               })}
                             </div>
@@ -6034,11 +6092,28 @@ export default function App() {
                                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                                       {activeStoreIds.map((sId) => {
                                         const stMeta = getStoreMeta(sId);
+                                        const siteUrl = buildStoreItemSearchUrl(
+                                          sId,
+                                          editForm.name || item.name,
+                                          stMeta.name
+                                        );
+                                        const siteDomain = getStoreDisplayDomain(sId, stMeta.name);
                                         return (
                                           <div key={sId}>
-                                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                                              {stMeta.shortName} Unit Price ($)
-                                            </label>
+                                            <div className="flex items-center justify-between gap-1 mb-1">
+                                              <label className="text-[11px] font-medium text-slate-600">
+                                                {stMeta.shortName} Unit Price ($)
+                                              </label>
+                                              <a
+                                                href={siteUrl}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-emerald-700 hover:underline"
+                                              >
+                                                <span>Check {siteDomain}</span>
+                                                <ExternalLink className="w-3 h-3" />
+                                              </a>
+                                            </div>
                                             <input
                                               type="number"
                                               step="0.01"
@@ -6216,7 +6291,15 @@ export default function App() {
                                 const hasPrice = toCents(unitP) > 0;
                                 const totalP = fromCents(calcLineTotalCents(unitP, qty));
                                 const isLowest = hasPrice && cheapestAutoStore === sId;
-                                const promo = getStorePricingEntry(item, sId).promoLabel;
+                                const pricingEntry = getStorePricingEntry(item, sId);
+                                const promo = pricingEntry.promoLabel;
+                                const isOnlinePrice =
+                                  hasPrice && pricingEntry.sourceType === 'online';
+                                const storeMeta = getStoreMeta(sId);
+                                const directSiteUrl =
+                                  (isOnlinePrice && pricingEntry.sourceUrl) ||
+                                  buildStoreItemSearchUrl(sId, item.name, storeMeta.name);
+                                const displayDomain = getStoreDisplayDomain(sId, storeMeta.name);
                                 const isQuickEditing =
                                   quickEditCell?.itemId === item.id &&
                                   quickEditCell?.storeId === sId;
@@ -6272,8 +6355,17 @@ export default function App() {
                                           <Check className="w-3 h-3" />
                                         </button>
                                       </div>
-                                      <div className="text-[10px] font-sans text-emerald-800 mt-0.5">
-                                        Unit price (/ea)
+                                      <div className="flex items-center justify-end gap-1.5 text-[10px] font-sans text-emerald-800 mt-0.5">
+                                        <span>Unit (/ea)</span>
+                                        <a
+                                          href={directSiteUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-0.5 font-semibold text-emerald-700 hover:underline"
+                                        >
+                                          <span>{displayDomain}</span>
+                                          <ExternalLink className="w-2.5 h-2.5" />
+                                        </a>
                                       </div>
                                     </td>
                                   );
@@ -6308,6 +6400,17 @@ export default function App() {
                                           ${unitP.toFixed(2)}/ea
                                           {promo ? ` · ${promo}` : ''}
                                         </div>
+                                        <a
+                                          href={directSiteUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          onClick={(e) => e.stopPropagation()}
+                                          title={`Verify ${item.name} on ${displayDomain}`}
+                                          className="mt-0.5 inline-flex items-center justify-end gap-0.5 font-sans text-[10px] font-medium text-emerald-700 hover:underline"
+                                        >
+                                          <span>{isOnlinePrice ? displayDomain : 'Verify on site'}</span>
+                                          <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                                        </a>
                                       </>
                                     ) : (
                                       <>
@@ -6315,9 +6418,17 @@ export default function App() {
                                           <span>No Price Set</span>
                                           <Pencil className="w-3 h-3 text-amber-600/70" />
                                         </div>
-                                        <div className="text-[11px] text-slate-400">
-                                          $0.00 · Quick Edit
-                                        </div>
+                                        <a
+                                          href={directSiteUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          onClick={(e) => e.stopPropagation()}
+                                          title={`Check live price for ${item.name} on ${displayDomain}`}
+                                          className="mt-0.5 inline-flex items-center justify-end gap-0.5 font-sans text-[11px] font-semibold text-emerald-700 hover:underline"
+                                        >
+                                          <span>Check {displayDomain}</span>
+                                          <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                                        </a>
                                       </>
                                     )}
                                   </td>
