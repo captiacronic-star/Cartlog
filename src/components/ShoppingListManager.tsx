@@ -13,6 +13,7 @@ import {
   ClipboardList,
   RefreshCw,
   X,
+  StickyNote,
 } from 'lucide-react';
 import { GroceryCatalogItem, StoreId, StorePricingEntry } from '../data/groceryData';
 import { toCents, fromCents } from '../utils/unitNormalizer';
@@ -145,6 +146,7 @@ interface ShoppingListManagerProps {
     storeName: string;
   };
   onJumpToComparator: () => void;
+  onOpenKeepImport?: () => void;
 }
 
 const STORAGE_KEY_SAVED_LISTS = 'cartscout_saved_shopping_lists_v2';
@@ -178,6 +180,7 @@ export default function ShoppingListManager({
   onUpdateMaxBudget,
   estimateListBestTotal,
   onJumpToComparator,
+  onOpenKeepImport,
 }: ShoppingListManagerProps) {
   const [savedLists, setSavedLists] = useState<SavedShoppingList[]>(() => {
     try {
@@ -529,6 +532,17 @@ export default function ShoppingListManager({
             <Download className="w-3.5 h-3.5" />
             <span>Export JSON</span>
           </button>
+
+          {onOpenKeepImport && (
+            <button
+              type="button"
+              onClick={onOpenKeepImport}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-950 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-lg transition-colors cursor-pointer"
+            >
+              <StickyNote className="w-3.5 h-3.5 text-amber-700" />
+              <span>Import from Keep</span>
+            </button>
+          )}
 
           <button
             type="button"

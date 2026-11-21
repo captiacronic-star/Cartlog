@@ -68,14 +68,26 @@ export default function StoreDistanceMapVisualizer({
     'compare_both'
   );
 
-  // 1. Resolve Home ZIP coordinates
+  // 1. Resolve Home ZIP or exact Street Address coordinates
   const homePoint = useMemo(() => {
     return resolveHomeZipCoordinates(
       currentRegion.zip,
       currentRegion.city,
-      currentRegion.state
+      currentRegion.state,
+      {
+        lat: currentRegion.homeLat,
+        lon: currentRegion.homeLon,
+        streetAddress: currentRegion.streetAddress,
+      }
     );
-  }, [currentRegion.zip, currentRegion.city, currentRegion.state]);
+  }, [
+    currentRegion.zip,
+    currentRegion.city,
+    currentRegion.state,
+    currentRegion.homeLat,
+    currentRegion.homeLon,
+    currentRegion.streetAddress,
+  ]);
 
   // 2. Plot each selected store relative to Home ZIP coordinates
   const plottedStores = useMemo(() => {
@@ -346,8 +358,10 @@ export default function StoreDistanceMapVisualizer({
             </span>
             <span aria-hidden="true">·</span>
             <span className="font-mono">
-              ZIP {homePoint.zip} ({homePoint.lat.toFixed(3)}°N,{' '}
-              {Math.abs(homePoint.lon).toFixed(3)}°W)
+              {homePoint.streetAddress
+                ? `From ${homePoint.streetAddress}, ZIP ${homePoint.zip}`
+                : `ZIP ${homePoint.zip}`}{' '}
+              ({homePoint.lat.toFixed(3)}°N, {Math.abs(homePoint.lon).toFixed(3)}°W)
             </span>
             <span aria-hidden="true">·</span>
             <span className="font-mono">
@@ -652,9 +666,9 @@ export default function StoreDistanceMapVisualizer({
                     strokeWidth="2"
                   />
                   <rect
-                    x="-54"
+                    x={homePoint.streetAddress ? '-78' : '-54'}
                     y="12"
-                    width="108"
+                    width={homePoint.streetAddress ? '156' : '108'}
                     height="20"
                     rx="4"
                     fill="#0f172a"
@@ -667,7 +681,11 @@ export default function StoreDistanceMapVisualizer({
                     textAnchor="middle"
                     className="fill-emerald-300 text-[10px] font-mono font-bold"
                   >
-                    HOME ZIP {homePoint.zip}
+                    {homePoint.streetAddress
+                      ? `HOME · ${homePoint.streetAddress.slice(0, 18)}${
+                          homePoint.streetAddress.length > 18 ? '…' : ''
+                        }`
+                      : `HOME ZIP ${homePoint.zip}`}
                   </text>
                 </g>
 

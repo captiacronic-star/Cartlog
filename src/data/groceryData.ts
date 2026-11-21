@@ -18,6 +18,9 @@ export interface ZipRegion {
   state: string;
   regionLabel: string;
   gasPricePerGallon: number;
+  streetAddress?: string;
+  homeLat?: number;
+  homeLon?: number;
   branches: Record<string, StoreBranch>;
 }
 
@@ -827,7 +830,8 @@ export function buildRegionFromCoordinates(
   city: string,
   state: string,
   lat: number,
-  lon: number
+  lon: number,
+  streetAddress?: string
 ): ZipRegion {
   const findClosest = (chain: BuiltInStoreId) => {
     const list = CLIENT_VERIFIED_STORES_DB[chain];
@@ -851,6 +855,7 @@ export function buildRegionFromCoordinates(
   const fl = findClosest('food_lion');
   const wm = findClosest('walmart');
   const taxRate = getGroceryTaxRateByState(state);
+  const trimmedAddress = streetAddress?.trim() || undefined;
 
   return {
     zip: cleanZip,
@@ -858,6 +863,9 @@ export function buildRegionFromCoordinates(
     state,
     regionLabel: `${city}, ${state} (${cleanZip})`,
     gasPricePerGallon: state === 'VA' ? 3.19 : 3.09,
+    ...(trimmedAddress ? { streetAddress: trimmedAddress } : {}),
+    homeLat: lat,
+    homeLon: lon,
     branches: {
       food_city: {
         storeId: 'food_city',
@@ -951,6 +959,7 @@ export interface HomeZipCoordinatePoint {
   state: string;
   lat: number;
   lon: number;
+  streetAddress?: string;
 }
 
 export interface PlottedStoreCoordinate {
@@ -966,12 +975,36 @@ export interface PlottedStoreCoordinate {
 export function resolveHomeZipCoordinates(
   rawZip: string,
   fallbackCity = 'Knoxville',
-  fallbackState = 'TN'
+  fallbackState = 'TN',
+  overrideOrigin?: { lat?: number; lon?: number; streetAddress?: string }
 ): HomeZipCoordinatePoint {
   const cleanZip = (rawZip || '').replace(/\D/g, '').slice(0, 5) || '37919';
+  const cleanStreet = overrideOrigin?.streetAddress?.trim() || undefined;
+  if (
+    typeof overrideOrigin?.lat === 'number' &&
+    Number.isFinite(overrideOrigin.lat) &&
+    typeof overrideOrigin?.lon === 'number' &&
+    Number.isFinite(overrideOrigin.lon)
+  ) {
+    return {
+      zip: cleanZip,
+      city: fallbackCity,
+      state: fallbackState,
+      lat: overrideOrigin.lat,
+      lon: overrideOrigin.lon,
+      ...(cleanStreet ? { streetAddress: cleanStreet } : {}),
+    };
+  }
   if (OFFLINE_ZIP_COORDINATES[cleanZip]) {
     const z = OFFLINE_ZIP_COORDINATES[cleanZip];
-    return { zip: cleanZip, city: z.city, state: z.state, lat: z.lat, lon: z.lon };
+    return {
+      zip: cleanZip,
+      city: z.city,
+      state: z.state,
+      lat: z.lat,
+      lon: z.lon,
+      ...(cleanStreet ? { streetAddress: cleanStreet } : {}),
+    };
   }
 
   const prefix3 = cleanZip.slice(0, 3);

@@ -521,6 +521,92 @@ Rules:
   }
 });
 
+// 3b. Google Keep Screenshot Parser Endpoint (extracts note title, grocery items, quantities, and checkbox state without guessing prices)
+app.post('/api/scan-keep-note', async (req, res) => {
+  try {
+    const { imageBase64 } = req.body ?? {};
+    const parsedImage = imageBase64 ? parseSafeImageDataUrl(imageBase64) : null;
+    if (!parsedImage) {
+      return res.status(400).json({ error: 'Valid Google Keep screenshot image is required.' });
+    }
+
+    const systemInstruction = `You are a grocery checklist OCR parser for Google Keep note screenshots.
+Extract the note title and every checklist or bullet item visible in the Google Keep note into JSON.
+Rules:
+1. Set "isChecked" to true ONLY if the item's checkbox is checked or the text is crossed out / under a "Checked items" section.
+2. Parse numeric quantities into "quantity" (positive integer >= 1) and package sizes into "unit" (e.g. "1 gal", "16 oz", "12 ct", or "1 Unit").
+3. STRICT ZERO-GUESSING RULE: NEVER invent or estimate prices. Only populate "explicitPrice" if a dollar price is literally written next to the item in the note; otherwise set 0.
+4. Map "category" strictly to one of: "Produce", "Dairy & Eggs", "Meat & Seafood", "Pantry", "Bakery", "Frozen", "Beverages", "Household".`;
+
+    const ai = getAiClient();
+    const response = await generateWithFallback(ai, 'gemini-2.5-flash', {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              inlineData: {
+                mimeType: parsedImage.mimeType,
+                data: parsedImage.data,
+              },
+            },
+            {
+              text: 'Extract the Google Keep note title and every grocery checklist item (including checked/unchecked status) into JSON.',
+            },
+          ],
+        },
+      ],
+      config: {
+        systemInstruction,
+        thinkingConfig: { thinkingBudget: 0 },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            items: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  name: { type: Type.STRING },
+                  quantity: { type: Type.INTEGER },
+                  unit: { type: Type.STRING },
+                  isChecked: { type: Type.BOOLEAN },
+                  explicitPrice: { type: Type.NUMBER },
+                  category: {
+                    type: Type.STRING,
+                    enum: [
+                      'Produce',
+                      'Dairy & Eggs',
+                      'Meat & Seafood',
+                      'Pantry',
+                      'Bakery',
+                      'Frozen',
+                      'Beverages',
+                      'Household',
+                    ],
+                  },
+                },
+                required: ['name', 'quantity', 'unit', 'isChecked', 'category'],
+              },
+            },
+          },
+          required: ['title', 'items'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text || '{}');
+    return res.json(parsed);
+  } catch (err: any) {
+    console.error('[/api/scan-keep-note] Error:', err);
+    return res
+      .status(500)
+      .json({ error: err?.message || 'Failed to extract items from Google Keep screenshot.' });
+  }
+});
+
 // 4. Receipt Scanner Endpoint (extracts store name, date, totals, and line-item prices paid from receipt photo or text)
 app.post('/api/scan-receipt', async (req, res) => {
   try {
@@ -688,19 +774,26 @@ app.post('/api/generate-image', async (req, res) => {
   }
 });
 
-// 6. Real-Time Store Address Lookup by ZIP Code using Zippopotam.us Geocoding + Google Search Grounding (gemini-2.5-flash)
+// 6. Real-Time Store Address & Distance Lookup by ZIP Code + Optional Street Address
+// Uses Zippopotam.us + US Census Geocoder (with Nominatim fallback) + Google Search Grounding (gemini-2.5-flash)
 app.post('/api/lookup-stores-by-zip', async (req, res) => {
-  const { zipCode } = req.body ?? {};
+  const { zipCode, streetAddress } = req.body ?? {};
   const cleanZip = String(zipCode || '').replace(/\D/g, '').slice(0, 5);
   if (cleanZip.length !== 5) {
     return res.status(400).json({ error: 'Valid 5-digit US ZIP code is required.' });
   }
+  const cleanStreet =
+    typeof streetAddress === 'string'
+      ? streetAddress.replace(/\s+/g, ' ').trim().slice(0, 140)
+      : '';
 
-  // Step 1: Resolve exact city, state, latitude, and longitude for the 5-digit US ZIP code
+  // Step 1: Resolve city, state, and ZIP centroid coordinates
   let zipCity = 'Knoxville';
   let zipState = 'TN';
-  let zipLat = 35.9244;
-  let zipLon = -84.0015;
+  let originLat = 35.9244;
+  let originLon = -84.0015;
+  let addressGeocoded = false;
+  let matchedAddress = '';
 
   try {
     const geoRes = await fetch(`https://api.zippopotam.us/us/${cleanZip}`, {
@@ -712,30 +805,101 @@ app.post('/api/lookup-stores-by-zip', async (req, res) => {
       if (place) {
         zipCity = place['place name'] || zipCity;
         zipState = place['state abbreviation'] || zipState;
-        zipLat = parseFloat(place.latitude) || zipLat;
-        zipLon = parseFloat(place.longitude) || zipLon;
+        originLat = parseFloat(place.latitude) || originLat;
+        originLon = parseFloat(place.longitude) || originLon;
       }
     }
   } catch {
     // Proceed with default coordinates if zippopotam is unreachable or times out
   }
 
-  // Compute coordinate-based nearest verified stores as baseline
-  const fallbackFoodCity = findNearestFromDb('food_city', zipLat, zipLon);
-  const fallbackFoodLion = findNearestFromDb('food_lion', zipLat, zipLon);
-  const fallbackWalmart = findNearestFromDb('walmart', zipLat, zipLon);
+  // Step 1b: If an optional street address was supplied, geocode exact street-level lat/lon for distance accuracy
+  if (cleanStreet.length >= 3) {
+    // Primary: US Census Geocoder (official US street-level coordinates, no key required)
+    try {
+      const censusUrl = new URL('https://geocoding.geo.census.gov/geocoder/locations/address');
+      censusUrl.searchParams.set('street', cleanStreet);
+      censusUrl.searchParams.set('zip', cleanZip);
+      censusUrl.searchParams.set('benchmark', 'Public_AR_Current');
+      censusUrl.searchParams.set('format', 'json');
+
+      const censusRes = await fetch(censusUrl.toString(), {
+        signal: AbortSignal.timeout(4500),
+      });
+      if (censusRes.ok) {
+        const censusData: any = await censusRes.json();
+        const match = censusData?.result?.addressMatches?.[0];
+        const lat = Number(match?.coordinates?.y);
+        const lon = Number(match?.coordinates?.x);
+        if (Number.isFinite(lat) && Number.isFinite(lon)) {
+          originLat = lat;
+          originLon = lon;
+          addressGeocoded = true;
+          matchedAddress = String(match?.matchedAddress || '');
+          if (match?.addressComponents?.city) {
+            zipCity = String(match.addressComponents.city);
+          }
+          if (match?.addressComponents?.state) {
+            zipState = String(match.addressComponents.state).toUpperCase();
+          }
+        }
+      }
+    } catch {
+      // Fall through to Nominatim fallback
+    }
+
+    // Fallback: OpenStreetMap Nominatim (great for rural highways / non-standard street formats)
+    if (!addressGeocoded) {
+      try {
+        const nomUrl = new URL('https://nominatim.openstreetmap.org/search');
+        nomUrl.searchParams.set('format', 'json');
+        nomUrl.searchParams.set('limit', '1');
+        nomUrl.searchParams.set('countrycodes', 'us');
+        nomUrl.searchParams.set('q', `${cleanStreet}, ${zipCity}, ${zipState} ${cleanZip}`);
+
+        const nomRes = await fetch(nomUrl.toString(), {
+          headers: { 'User-Agent': 'CartScout-GroceryOptimizer/3.2' },
+          signal: AbortSignal.timeout(4500),
+        });
+        if (nomRes.ok) {
+          const nomList: any = await nomRes.json();
+          const hit = Array.isArray(nomList) ? nomList[0] : null;
+          const lat = parseFloat(hit?.lat);
+          const lon = parseFloat(hit?.lon);
+          if (Number.isFinite(lat) && Number.isFinite(lon)) {
+            originLat = lat;
+            originLon = lon;
+            addressGeocoded = true;
+            matchedAddress = String(hit?.display_name || '');
+          }
+        }
+      } catch {
+        // Retain ZIP centroid if both street geocoders fail/timeout
+      }
+    }
+  }
+
+  // Compute coordinate-based nearest verified stores using exact street coordinates (or ZIP centroid)
+  const fallbackFoodCity = findNearestFromDb('food_city', originLat, originLon);
+  const fallbackFoodLion = findNearestFromDb('food_lion', originLat, originLon);
+  const fallbackWalmart = findNearestFromDb('walmart', originLat, originLon);
+
+  const originDescription = cleanStreet
+    ? `${cleanStreet}, ${zipCity}, ${zipState} ${cleanZip} (exact coordinates ${originLat.toFixed(5)}, ${originLon.toFixed(5)})`
+    : `${zipCity}, ${zipState} ${cleanZip} (coordinates ${originLat.toFixed(4)}, ${originLon.toFixed(4)})`;
 
   // Step 2: Use Gemini with Google Search Grounding (v1beta required for googleSearch tool)
   try {
     const ai = getAiClient('v1beta');
     const response = await generateWithFallback(ai, 'gemini-2.5-flash', {
-      contents: `Use Google Search to find the nearest real, currently open physical grocery store street addresses to ${zipCity}, ${zipState} ${cleanZip} (coordinates ${zipLat}, ${zipLon}) for each of these 3 chains:
+      contents: `Use Google Search to find the nearest real, currently open physical grocery store street addresses and driving distances in miles FROM ${originDescription} for each of these 3 chains:
 1. Food City (K-VA-T Food Stores, foodcity.com)
 2. Food Lion (foodlion.com)
 3. Walmart Supercenter or Walmart Neighborhood Market (walmart.com)
 
 CRITICAL RULES:
 - Verify each street number, street name, city, state, and 5-digit ZIP code via Google Search so every address is 100% real and currently open.
+- Calculate "distanceMiles" as the realistic one-way driving distance in miles specifically starting from ${cleanStreet ? `${cleanStreet}, ${zipCity}, ${zipState} ${cleanZip}` : `${zipCity}, ${zipState} ${cleanZip}`}.
 - If a chain does not have a store inside ${zipCity}, ${zipState} ${cleanZip}, return the closest currently open branch in the nearest town/city.
 - Return ONLY a valid JSON object matching this exact structure (no markdown commentary outside the JSON):
 {
@@ -772,20 +936,34 @@ CRITICAL RULES:
           city: parsed.city || zipCity,
           state: parsed.state || zipState,
           regionLabel: parsed.regionLabel || `${zipCity}, ${zipState} Area`,
+          homeLat: originLat,
+          homeLon: originLon,
+          streetAddress: cleanStreet || undefined,
+          addressGeocoded,
+          matchedAddress: matchedAddress || undefined,
           foodCity: {
             storeName: parsed.foodCity.storeName || fallbackFoodCity.storeName,
             address: parsed.foodCity.address || fallbackFoodCity.address,
-            distanceMiles: Number(parsed.foodCity.distanceMiles) || fallbackFoodCity.distanceMiles,
+            distanceMiles:
+              Number(parsed.foodCity.distanceMiles) > 0
+                ? Number(Number(parsed.foodCity.distanceMiles).toFixed(1))
+                : fallbackFoodCity.distanceMiles,
           },
           foodLion: {
             storeName: parsed.foodLion.storeName || fallbackFoodLion.storeName,
             address: parsed.foodLion.address || fallbackFoodLion.address,
-            distanceMiles: Number(parsed.foodLion.distanceMiles) || fallbackFoodLion.distanceMiles,
+            distanceMiles:
+              Number(parsed.foodLion.distanceMiles) > 0
+                ? Number(Number(parsed.foodLion.distanceMiles).toFixed(1))
+                : fallbackFoodLion.distanceMiles,
           },
           walmart: {
             storeName: parsed.walmart.storeName || fallbackWalmart.storeName,
             address: parsed.walmart.address || fallbackWalmart.address,
-            distanceMiles: Number(parsed.walmart.distanceMiles) || fallbackWalmart.distanceMiles,
+            distanceMiles:
+              Number(parsed.walmart.distanceMiles) > 0
+                ? Number(Number(parsed.walmart.distanceMiles).toFixed(1))
+                : fallbackWalmart.distanceMiles,
           },
         });
       }
@@ -794,11 +972,16 @@ CRITICAL RULES:
     console.error('Gemini Grounded Store Lookup Fallback:', error?.message || error);
   }
 
-  // Step 3: Return coordinate-verified nearest real physical stores for the user's exact ZIP city & state
+  // Step 3: Return coordinate-verified nearest real physical stores from exact street coordinates (or ZIP centroid)
   return res.json({
     city: zipCity,
     state: zipState,
     regionLabel: `${zipCity}, ${zipState} (${cleanZip})`,
+    homeLat: originLat,
+    homeLon: originLon,
+    streetAddress: cleanStreet || undefined,
+    addressGeocoded,
+    matchedAddress: matchedAddress || undefined,
     foodCity: fallbackFoodCity,
     foodLion: fallbackFoodLion,
     walmart: fallbackWalmart,

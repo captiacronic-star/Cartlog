@@ -36,6 +36,8 @@ import {
   ExternalLink,
   ChevronDown,
   ChevronUp,
+  StickyNote,
+  Home,
 } from 'lucide-react';
 import {
   GROCERY_CATALOG,
@@ -82,6 +84,7 @@ import BudgetGuardrailBanner from './components/BudgetGuardrailBanner';
 import ShoppingListManager from './components/ShoppingListManager';
 import GuideAndChangelogView from './components/GuideAndChangelogView';
 import StoreDistanceMapVisualizer from './components/StoreDistanceMapVisualizer';
+import KeepNotesImportModal, { KeepImportPayload } from './components/KeepNotesImportModal';
 
 // Helper to resolve backend API URL both on Web and inside standalone Capacitor Android APK
 const CLOUD_BACKEND_BASE = 'https://ais-pre-qowygau5tet223fm2t22im-244351681856.us-west2.run.app';
@@ -125,6 +128,7 @@ type ListSortOption =
 const STORAGE_KEY_CART = 'cartscout_user_verified_cart_v3';
 const STORAGE_KEY_CATALOG = 'cartscout_user_verified_catalog_v3';
 const STORAGE_KEY_ZIP = 'cartscout_user_zip_v1';
+const STORAGE_KEY_STREET_ADDRESS = 'cartscout_user_street_address_v1';
 const STORAGE_KEY_CUSTOM_STORES = 'cartscout_custom_stores_v1';
 const STORAGE_KEY_SELECTED_STORES = 'cartscout_selected_stores_v1';
 const STORAGE_KEY_MAX_BUDGET = 'cartscout_max_budget_v1';
@@ -183,12 +187,26 @@ function buildFallbackItem(
 }
 
 export default function App() {
-  // Active ZIP Code & Input State
+  // Active ZIP Code & Optional Street Address State
   const [zipCode, setZipCode] = useState<string>(() => {
     return localStorage.getItem(STORAGE_KEY_ZIP) || '37919';
   });
   const [zipInput, setZipInput] = useState<string>(() => {
     return localStorage.getItem(STORAGE_KEY_ZIP) || '37919';
+  });
+  const [streetAddress, setStreetAddress] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_STREET_ADDRESS) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [streetAddressInput, setStreetAddressInput] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_STREET_ADDRESS) || '';
+    } catch {
+      return '';
+    }
   });
 
   // Shopping Strategy Mode: Best Overall (Single Store) vs Go Individually (Split Store)
@@ -196,6 +214,10 @@ export default function App() {
 
   // Mobile Collapsible Location & Store Controls Drawer (keeps cart above the fold on phones)
   const [showMobileSetupControls, setShowMobileSetupControls] = useState<boolean>(false);
+
+  // Google Keep Notes Importer Modal State
+  const [showKeepImportModal, setShowKeepImportModal] = useState<boolean>(false);
+  const [savedListSyncVersion, setSavedListSyncVersion] = useState<number>(0);
 
   // Pricing Options: Loyalty cards (ValuCard / MVP), Store Brand Equivalents, Include Gas Trip Cost
   const [useLoyaltyCards, setUseLoyaltyCards] = useState<boolean>(true);
@@ -495,8 +517,10 @@ export default function App() {
     | null
   >(null);
   const [cameraStreamError, setCameraStreamError] = useState<string | null>(null);
+  const [cameraStreamVersion, setCameraStreamVersion] = useState<number>(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const shelfNormalizerRef = useRef<HTMLDivElement | null>(null);
 
   // Slot A (Primary Scanned / Active Item synced with Quick Add inputs)
   const [tagStoreA, setTagStoreA] = useState<StoreId>('walmart');
@@ -649,6 +673,18 @@ export default function App() {
     }
   }, [zipCode]);
 
+  useEffect(() => {
+    try {
+      if (streetAddress.trim()) {
+        localStorage.setItem(STORAGE_KEY_STREET_ADDRESS, streetAddress.trim());
+      } else {
+        localStorage.removeItem(STORAGE_KEY_STREET_ADDRESS);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [streetAddress]);
+
   // Store custom/live-resolved ZIP regions (persisted in localStorage)
   const [customRegions, setCustomRegions] = useState<Record<string, ZipRegion>>(() => {
     try {
@@ -685,55 +721,97 @@ export default function App() {
     return resolveZipRegion(zipCode);
   }, [zipCode, customRegions]);
 
-  // Standalone APK + Web ZIP resolver: uses direct client-side Zippopotam.us geocoding + coordinate Haversine locator + optional backend enrichment
-  const lookupAndResolveZip = async (targetZip: string, forceRefresh = false) => {
+  // Standalone APK + Web ZIP & Optional Street Address resolver:
+  // Uses Zippopotam.us + street-level geocoding (Census / Nominatim) + coordinate Haversine locator + backend grounding
+  const lookupAndResolveZip = async (
+    targetZip: string,
+    forceRefresh = false,
+    targetStreetAddress?: string
+  ) => {
     const clean = (targetZip || '').replace(/\D/g, '').slice(0, 5);
     if (clean.length !== 5) {
       setZipStatusMessage('Please enter a valid 5-digit US ZIP code.');
       return;
     }
 
+    const rawStreet =
+      targetStreetAddress !== undefined ? targetStreetAddress : streetAddressInput;
+    const cleanStreet = rawStreet.replace(/\s+/g, ' ').trim().slice(0, 140);
+    const hasStreet = cleanStreet.length >= 3;
+
     setZipCode(clean);
     setZipInput(clean);
+    setStreetAddress(cleanStreet);
+    setStreetAddressInput(cleanStreet);
 
-    // 1. Immediately compute offline region from built-in store coordinates
-    const immediateRegion = resolveZipRegion(clean);
-    if (!customRegions[clean] || forceRefresh) {
-      setCustomRegions((prev) => ({ ...prev, [clean]: immediateRegion }));
-    }
-    setZipStatusMessage(
-      `Active: ZIP ${clean} · ${immediateRegion.city}, ${immediateRegion.state} (${(
-        immediateRegion.branches.food_city.taxRate * 100
-      ).toFixed(1)}% Food Tax)`
-    );
+    // 1. Immediately compute offline baseline region from built-in store coordinates
+    const immediateRegion: ZipRegion = {
+      ...resolveZipRegion(clean),
+      streetAddress: hasStreet ? cleanStreet : undefined,
+    };
 
-    // If it's a verified preset ZIP and not forced, no network call needed
-    if (PRESET_ZIP_REGIONS[clean] && !forceRefresh) {
+    // If user cleared street address on a verified preset ZIP, restore exact preset region immediately
+    if (PRESET_ZIP_REGIONS[clean] && !hasStreet && !forceRefresh) {
+      setCustomRegions((prev) => {
+        if (!prev[clean]) return prev;
+        const next = { ...prev };
+        delete next[clean];
+        return next;
+      });
+      setZipStatusMessage(
+        `Active: ZIP ${clean} · ${immediateRegion.city}, ${immediateRegion.state} (${(
+          immediateRegion.branches.food_city.taxRate * 100
+        ).toFixed(1)}% Food Tax)`
+      );
       return;
     }
 
+    if (!customRegions[clean] || forceRefresh || hasStreet || customRegions[clean]?.streetAddress) {
+      setCustomRegions((prev) => ({ ...prev, [clean]: immediateRegion }));
+    }
+    setZipStatusMessage(
+      hasStreet
+        ? `Calculating distances from ${cleanStreet}, ${immediateRegion.city}, ${immediateRegion.state} ${clean}...`
+        : `Active: ZIP ${clean} · ${immediateRegion.city}, ${immediateRegion.state} (${(
+            immediateRegion.branches.food_city.taxRate * 100
+          ).toFixed(1)}% Food Tax)`
+    );
+
     setIsLookingUpStores(true);
     try {
-      // 2. Direct client-side call to Zippopotam.us (CORS enabled, works 100% standalone inside Android APK without Express server)
+      // 2. Direct client-side ZIP geocoding via Zippopotam.us (CORS enabled, works standalone in Android APK)
       let geocodedRegion: ZipRegion | null = null;
+      let resolvedCity = immediateRegion.city;
+      let resolvedState = immediateRegion.state;
+      let streetGeocoded = false;
+
       try {
         const geoRes = await fetch(`https://api.zippopotam.us/us/${clean}`);
         if (geoRes.ok) {
           const geoData = await geoRes.json();
           const place = geoData?.places?.[0];
           if (place) {
-            const city = place['place name'] || immediateRegion.city;
-            const state = (place['state abbreviation'] || immediateRegion.state || 'VA').toUpperCase();
+            resolvedCity = place['place name'] || resolvedCity;
+            resolvedState = (place['state abbreviation'] || resolvedState || 'VA').toUpperCase();
             const lat = parseFloat(place.latitude);
             const lon = parseFloat(place.longitude);
             if (!Number.isNaN(lat) && !Number.isNaN(lon)) {
-              geocodedRegion = buildRegionFromCoordinates(clean, city, state, lat, lon);
-              setCustomRegions((prev) => ({ ...prev, [clean]: geocodedRegion! }));
-              setZipStatusMessage(
-                `Active: ZIP ${clean} · ${city}, ${state} (${(
-                  geocodedRegion.branches.food_city.taxRate * 100
-                ).toFixed(1)}% Food Tax)`
+              geocodedRegion = buildRegionFromCoordinates(
+                clean,
+                resolvedCity,
+                resolvedState,
+                lat,
+                lon,
+                hasStreet ? cleanStreet : undefined
               );
+              setCustomRegions((prev) => ({ ...prev, [clean]: geocodedRegion! }));
+              if (!hasStreet) {
+                setZipStatusMessage(
+                  `Active: ZIP ${clean} · ${resolvedCity}, ${resolvedState} (${(
+                    geocodedRegion.branches.food_city.taxRate * 100
+                  ).toFixed(1)}% Food Tax)`
+                );
+              }
             }
           }
         }
@@ -741,26 +819,82 @@ export default function App() {
         // Offline or network blocked; immediateRegion is already active
       }
 
-      // 3. Optional backend Google Search Grounded enrichment (works on web & APK via Cloud Run CORS)
+      // 2b. Direct client-side street geocoding via OpenStreetMap Nominatim (works standalone in Android APK too)
+      if (hasStreet) {
+        try {
+          const nomUrl = new URL('https://nominatim.openstreetmap.org/search');
+          nomUrl.searchParams.set('format', 'json');
+          nomUrl.searchParams.set('limit', '1');
+          nomUrl.searchParams.set('countrycodes', 'us');
+          nomUrl.searchParams.set(
+            'q',
+            `${cleanStreet}, ${resolvedCity}, ${resolvedState} ${clean}`
+          );
+          const nomRes = await fetch(nomUrl.toString());
+          if (nomRes.ok) {
+            const nomList = await nomRes.json();
+            const hit = Array.isArray(nomList) ? nomList[0] : null;
+            const lat = parseFloat(hit?.lat);
+            const lon = parseFloat(hit?.lon);
+            if (Number.isFinite(lat) && Number.isFinite(lon)) {
+              streetGeocoded = true;
+              geocodedRegion = buildRegionFromCoordinates(
+                clean,
+                resolvedCity,
+                resolvedState,
+                lat,
+                lon,
+                cleanStreet
+              );
+              setCustomRegions((prev) => ({ ...prev, [clean]: geocodedRegion! }));
+              setZipStatusMessage(
+                `Active: ${cleanStreet} · ${resolvedCity}, ${resolvedState} ${clean} (Street-level distances · ${(
+                  geocodedRegion.branches.food_city.taxRate * 100
+                ).toFixed(1)}% Food Tax)`
+              );
+            }
+          }
+        } catch {
+          // Backend US Census Geocoder in Step 3 will still resolve exact street coordinates
+        }
+      }
+
+      // 3. Backend US Census Geocoder + Google Search Grounded store & distance lookup
       try {
         const apiRes = await fetch(getApiEndpoint('/api/lookup-stores-by-zip'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ zipCode: clean }),
+          body: JSON.stringify({
+            zipCode: clean,
+            streetAddress: hasStreet ? cleanStreet : undefined,
+          }),
         });
         if (apiRes.ok) {
           const data = await apiRes.json();
           if (data?.foodCity?.address && data?.foodLion?.address && data?.walmart?.address) {
             const base = geocodedRegion || immediateRegion;
-            const resolvedState = (data.state || base.state || '').toUpperCase();
+            const apiState = (data.state || base.state || '').toUpperCase();
             const effectiveTaxRate =
-              resolvedState === 'VA' ? 0.01 : base.branches.food_city.taxRate;
+              apiState === 'VA' ? 0.01 : base.branches.food_city.taxRate;
+            const resolvedLat =
+              typeof data.homeLat === 'number' && Number.isFinite(data.homeLat)
+                ? data.homeLat
+                : base.homeLat;
+            const resolvedLon =
+              typeof data.homeLon === 'number' && Number.isFinite(data.homeLon)
+                ? data.homeLon
+                : base.homeLon;
+            const isStreetVerified = Boolean(data.addressGeocoded || streetGeocoded);
+
             const enriched: ZipRegion = {
               ...base,
               zip: clean,
               city: data.city || base.city,
               state: data.state || base.state,
               regionLabel: data.regionLabel || `${data.city || base.city}, ${data.state || base.state}`,
+              streetAddress: hasStreet ? cleanStreet : undefined,
+              homeLat: resolvedLat,
+              homeLon: resolvedLon,
               branches: {
                 food_city: {
                   ...base.branches.food_city,
@@ -790,14 +924,29 @@ export default function App() {
             };
             setCustomRegions((prev) => ({ ...prev, [clean]: enriched }));
             setZipStatusMessage(
-              `Active: ZIP ${clean} · ${enriched.city}, ${enriched.state} (${(
-                effectiveTaxRate * 100
-              ).toFixed(1)}% Food Tax)`
+              hasStreet
+                ? isStreetVerified
+                  ? `Active: ${cleanStreet} · ${enriched.city}, ${enriched.state} ${clean} (Street-level distances · ${(
+                      effectiveTaxRate * 100
+                    ).toFixed(1)}% Food Tax)`
+                  : `Active: ${cleanStreet} · ${enriched.city}, ${enriched.state} ${clean} (Using ZIP distances · ${(
+                      effectiveTaxRate * 100
+                    ).toFixed(1)}% Food Tax)`
+                : `Active: ZIP ${clean} · ${enriched.city}, ${enriched.state} (${(
+                    effectiveTaxRate * 100
+                  ).toFixed(1)}% Food Tax)`
             );
           }
         }
       } catch {
         // Standalone client-side geocodedRegion / immediateRegion remains active
+        if (hasStreet && !streetGeocoded) {
+          setZipStatusMessage(
+            `Active: ${cleanStreet} · ${resolvedCity}, ${resolvedState} ${clean} (ZIP baseline distances · ${(
+              immediateRegion.branches.food_city.taxRate * 100
+            ).toFixed(1)}% Food Tax)`
+          );
+        }
       }
     } finally {
       setIsLookingUpStores(false);
@@ -2265,7 +2414,7 @@ export default function App() {
 
   const handleZipSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    lookupAndResolveZip(zipInput, false);
+    lookupAndResolveZip(zipInput, false, streetAddressInput);
   };
 
   // Stop active camera stream and wipe video buffer from RAM immediately
@@ -2296,7 +2445,25 @@ export default function App() {
     };
   }, []);
 
-  // Open Live In-App Rear Camera Stream (avoids Android Photo Picker / Google Photos popup)
+  // Ensure live camera MediaStream always binds cleanly once the full-screen camera modal mounts
+  useEffect(() => {
+    if (!activeCameraTarget || !mediaStreamRef.current || !videoRef.current) return;
+    if (videoRef.current.srcObject !== mediaStreamRef.current) {
+      videoRef.current.srcObject = mediaStreamRef.current;
+    }
+    videoRef.current.play().catch(() => {});
+  }, [activeCameraTarget, cameraStreamVersion]);
+
+  const scrollToShelfNormalizer = () => {
+    window.setTimeout(() => {
+      shelfNormalizerRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }, 120);
+  };
+
+  // Open Live In-App Rear Camera Stream immediately in a full-screen overlay modal (zero scrolling needed)
   const startLiveCameraScan = async (
     target:
       | { mode: 'slot'; slot: 'A' | 'B' }
@@ -2325,7 +2492,7 @@ export default function App() {
       typeof navigator.mediaDevices.getUserMedia !== 'function'
     ) {
       setCameraStreamError(
-        'Live camera stream unavailable in this browser—use "Take / Pick Photo" below or type price & weight manually.'
+        'Live camera stream unavailable in this browser—use "Take / Pick Photo Instead" below or enter price & weight manually.'
       );
       return;
     }
@@ -2350,13 +2517,14 @@ export default function App() {
       }
 
       mediaStreamRef.current = stream;
+      setCameraStreamVersion((v) => v + 1);
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => {});
       }
     } catch {
       setCameraStreamError(
-        'Camera permission blocked or unavailable—allow camera access or use "Take / Pick Photo" below.'
+        'Camera permission blocked or unavailable—allow camera access or use "Take / Pick Photo Instead" below.'
       );
     }
   };
@@ -2547,9 +2715,15 @@ export default function App() {
     try {
       const base64Jpeg = compressVideoFrameToGrayscaleBase64(videoRef.current);
       stopLiveCameraScan();
+      if (currentTarget.mode === 'slot') {
+        scrollToShelfNormalizer();
+      }
       await processShelfTagBase64(base64Jpeg, currentTarget);
     } catch {
       stopLiveCameraScan();
+      if (currentTarget.mode === 'slot') {
+        scrollToShelfNormalizer();
+      }
       setScanTagError('Tag unclear—enter price & weight manually');
     }
   };
@@ -2570,6 +2744,7 @@ export default function App() {
     const currentTarget =
       activeCameraTarget || ({ mode: 'slot', slot } as const);
     stopLiveCameraScan();
+    scrollToShelfNormalizer();
 
     try {
       const base64Jpeg = await compressImageToGrayscaleBase64(file, inputEl);
@@ -2869,6 +3044,150 @@ export default function App() {
       );
     } finally {
       setIsImportingBulk(false);
+    }
+  };
+
+  // Import structured grocery items from Google Keep Notes (strict zero-guess pricing)
+  const handleImportFromKeepNotes = (payload: KeepImportPayload) => {
+    const { noteTitle, items, replaceExisting, saveAsNamedList, fetchOnlineAfterImport } = payload;
+    if (!items.length) return;
+
+    const resolvedEntries: CartEntry[] = [];
+    const newCatalogAdditions: GroceryCatalogItem[] = [];
+    const defaultStore = tagStoreA || activeStoreIds[0] || 'walmart';
+    const defaultMeta = getStoreMeta(defaultStore);
+
+    items.forEach((keepItem) => {
+      const cleanName = keepItem.name.trim();
+      if (!cleanName) return;
+      const lower = cleanName.toLowerCase();
+      const found = catalogItems.find(
+        (c) =>
+          c.name.toLowerCase() === lower ||
+          c.name.toLowerCase().includes(lower) ||
+          lower.includes(c.name.toLowerCase())
+      );
+
+      if (found) {
+        const itemToUse: GroceryCatalogItem =
+          keepItem.explicitPriceCents && keepItem.explicitPriceCents > 0
+            ? {
+                ...found,
+                prices: {
+                  ...found.prices,
+                  [defaultStore]: {
+                    basePrice: fromCents(keepItem.explicitPriceCents),
+                    loyaltyPrice: fromCents(keepItem.explicitPriceCents),
+                    storeBrandName: `${defaultMeta.storeBrandPrefix || defaultMeta.shortName} ${found.name}`,
+                    storeBrandPrice: fromCents(keepItem.explicitPriceCents),
+                    promoLabel: 'Keep Note Price',
+                    inStock: true,
+                    sourceType: 'manual',
+                  },
+                },
+              }
+            : found;
+
+        resolvedEntries.push({
+          item: itemToUse,
+          qty: keepItem.qty,
+          pinnedStore: 'auto',
+          checked: false,
+        });
+      } else {
+        const fb = buildFallbackItem(
+          cleanName,
+          keepItem.unit || '1 Unit',
+          keepItem.category || 'Pantry'
+        );
+        if (keepItem.explicitPriceCents && keepItem.explicitPriceCents > 0) {
+          const exactPrice = fromCents(keepItem.explicitPriceCents);
+          fb.prices[defaultStore] = {
+            basePrice: exactPrice,
+            loyaltyPrice: exactPrice,
+            storeBrandName: `${defaultMeta.storeBrandPrefix || defaultMeta.shortName} ${fb.name}`,
+            storeBrandPrice: exactPrice,
+            promoLabel: 'Keep Note Price',
+            inStock: true,
+            sourceType: 'manual',
+          };
+        }
+        newCatalogAdditions.push(fb);
+        resolvedEntries.push({
+          item: fb,
+          qty: keepItem.qty,
+          pinnedStore: 'auto',
+          checked: false,
+        });
+      }
+    });
+
+    if (newCatalogAdditions.length > 0) {
+      setCatalogItems((prev) => [...newCatalogAdditions, ...prev]);
+    }
+
+    // Build final next cart synchronously so we can optionally save to Lists Manager or trigger online fetch
+    const nextCart: CartEntry[] = replaceExisting ? [] : [...cart];
+    resolvedEntries.forEach((newEntry) => {
+      const idx = nextCart.findIndex(
+        (e) => e.item.name.toLowerCase() === newEntry.item.name.toLowerCase()
+      );
+      if (idx >= 0) {
+        nextCart[idx] = {
+          ...nextCart[idx],
+          item: {
+            ...nextCart[idx].item,
+            prices: {
+              ...nextCart[idx].item.prices,
+              ...newEntry.item.prices,
+            },
+          },
+          qty: replaceExisting ? newEntry.qty : nextCart[idx].qty + newEntry.qty,
+        };
+      } else {
+        nextCart.push(newEntry);
+      }
+    });
+
+    setCart(nextCart);
+
+    if (saveAsNamedList) {
+      try {
+        const storageKey = 'cartscout_saved_shopping_lists_v2';
+        const existingRaw = localStorage.getItem(storageKey);
+        const existingLists = existingRaw ? JSON.parse(existingRaw) : [];
+        const safeLists = Array.isArray(existingLists) ? existingLists : [];
+        const newSavedList = {
+          id: `keep-list-${Date.now()}`,
+          name: noteTitle || 'Google Keep List',
+          categoryLabel: 'Google Keep Import',
+          targetBudget: maxBudget,
+          updatedAt: new Date().toISOString().slice(0, 10),
+          items: resolvedEntries.map((entry) => ({
+            ...entry,
+            item: { ...entry.item },
+          })),
+        };
+        localStorage.setItem(storageKey, JSON.stringify([newSavedList, ...safeLists]));
+        setSavedListSyncVersion((v) => v + 1);
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    setActiveSection('comparator');
+    setPriceStatusMessage(
+      `Imported ${resolvedEntries.length} item${
+        resolvedEntries.length === 1 ? '' : 's'
+      } from Google Keep (“${noteTitle}”)${
+        saveAsNamedList ? ' & saved to Lists Manager' : ''
+      }.`
+    );
+
+    if (fetchOnlineAfterImport && nextCart.length > 0) {
+      window.setTimeout(() => {
+        void handleRefreshAllCartPrices(true);
+      }, 150);
     }
   };
 
@@ -3218,8 +3537,12 @@ export default function App() {
         </div>
       )}
 
-      {/* ZIP Code & Shopping Mode Control Strip */}
-      <section className="bg-white border-b border-slate-200 px-3.5 sm:px-6 py-2.5 sm:py-5">
+      {/* ZIP Code & Shopping Mode Control Strip (Always shown on desktop; on mobile shown only on main List tab so bottom-nav tabs open immediately at the top) */}
+      <section
+        className={`bg-white border-b border-slate-200 px-3.5 sm:px-6 py-2.5 sm:py-5 ${
+          activeSection === 'comparator' ? 'block' : 'hidden md:block'
+        }`}
+      >
         <div className="max-w-[1360px] mx-auto space-y-2.5 sm:space-y-5">
           {/* Compact 1-Row Mobile Location, Mode & Setup Toggle Bar (Keeps Cart Above the Fold) */}
           <div className="md:hidden flex items-center justify-between gap-2">
@@ -3227,7 +3550,9 @@ export default function App() {
               <div className="text-xs font-bold text-slate-900 truncate flex items-center gap-1.5">
                 <MapPin className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                 <span className="truncate">
-                  {currentRegion.city}, {currentRegion.state} {currentRegion.zip}
+                  {currentRegion.streetAddress
+                    ? `${currentRegion.streetAddress} · ${currentRegion.zip}`
+                    : `${currentRegion.city}, ${currentRegion.state} ${currentRegion.zip}`}
                 </span>
               </div>
               <div className="text-[11px] text-slate-500 truncate mt-0.5">
@@ -3301,6 +3626,15 @@ export default function App() {
               {/* Left: Headline & Local Store Context */}
               <div className="space-y-1">
                 <div className="text-xs text-slate-500 flex flex-wrap items-center gap-2">
+                  {currentRegion.streetAddress && (
+                    <>
+                      <span className="font-medium text-emerald-800 inline-flex items-center gap-1">
+                        <Home className="w-3 h-3 text-emerald-700 shrink-0" />
+                        <span>{currentRegion.streetAddress}</span>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                    </>
+                  )}
                   <span className="font-medium text-slate-800">
                     {currentRegion.city}, {currentRegion.state}
                   </span>
@@ -3318,12 +3652,15 @@ export default function App() {
                 </h1>
               </div>
 
-              {/* Right: ZIP Code Switcher + Preset ZIPs */}
-              <div className="flex flex-col items-start lg:items-end gap-2">
-                <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 w-full sm:w-auto">
-                  <form onSubmit={handleZipSubmit} className="flex items-center gap-2 w-full sm:w-auto">
+              {/* Right: ZIP Code + Optional Street Address Switcher & Preset ZIPs */}
+              <div className="flex flex-col items-start lg:items-end gap-2 w-full lg:w-auto">
+                <form
+                  onSubmit={handleZipSubmit}
+                  className="flex flex-col sm:flex-row sm:items-center gap-2 w-full lg:w-auto"
+                >
+                  <div className="flex items-center gap-2 w-full sm:w-auto">
                     <div className="relative flex-1 sm:flex-none">
-                      <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         type="text"
                         inputMode="numeric"
@@ -3337,48 +3674,87 @@ export default function App() {
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault();
-                            lookupAndResolveZip(zipInput, false);
+                            lookupAndResolveZip(zipInput, false, streetAddressInput);
                           }
                         }}
-                        placeholder="Enter 5-digit ZIP"
+                        placeholder="5-digit ZIP"
                         aria-label="ZIP Code"
-                        className="w-full sm:w-36 pl-9 pr-3 py-2 text-base sm:text-sm font-mono bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                        className="w-full sm:w-32 pl-9 pr-3 py-2 text-base sm:text-sm font-mono bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
                       />
                     </div>
+
                     <button
                       type="button"
-                      onClick={() => lookupAndResolveZip(zipInput, false)}
+                      onClick={() => lookupAndResolveZip(zipInput, false, streetAddressInput)}
                       disabled={isLookingUpStores}
-                      className="px-3.5 min-h-[42px] sm:min-h-0 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 active:bg-emerald-900 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="sm:hidden px-3.5 min-h-[42px] py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 active:bg-emerald-900 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      {isLookingUpStores ? 'Updating...' : 'Update ZIP'}
+                      {isLookingUpStores ? 'Updating...' : 'Update'}
                     </button>
-                  </form>
+                  </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {Object.values(PRESET_ZIP_REGIONS).map((reg) => (
+                  <div className="relative flex-1 sm:w-64">
+                    <Home className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      maxLength={140}
+                      value={streetAddressInput}
+                      onChange={(e) => setStreetAddressInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          lookupAndResolveZip(zipInput, false, streetAddressInput);
+                        }
+                      }}
+                      placeholder="Street address (optional for distance)"
+                      aria-label="Optional Street Address for Distance Calculations"
+                      className="w-full pl-9 pr-8 py-2 text-base sm:text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    />
+                    {streetAddressInput && (
                       <button
-                        key={reg.zip}
                         type="button"
                         onClick={() => {
-                          setZipCode(reg.zip);
-                          setZipInput(reg.zip);
-                          setZipStatusMessage(
-                            `Active: ZIP ${reg.zip} · ${reg.city}, ${reg.state} (${(
-                              reg.branches.food_city.taxRate * 100
-                            ).toFixed(1)}% Food Tax)`
-                          );
+                          setStreetAddressInput('');
+                          if (streetAddress) {
+                            void lookupAndResolveZip(zipInput || zipCode, false, '');
+                          }
                         }}
-                        className={`px-2.5 py-1.5 text-xs font-mono rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          zipCode === reg.zip
-                            ? 'bg-slate-900 text-white font-semibold'
-                            : 'bg-slate-100 text-slate-600 hover:text-slate-900'
-                        }`}
+                        aria-label="Clear street address"
+                        title="Clear street address and use ZIP center"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
                       >
-                        {reg.zip} {reg.city}
+                        <X className="w-3.5 h-3.5" />
                       </button>
-                    ))}
+                    )}
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => lookupAndResolveZip(zipInput, false, streetAddressInput)}
+                    disabled={isLookingUpStores}
+                    className="hidden sm:inline-flex items-center justify-center px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 active:bg-emerald-900 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {isLookingUpStores ? 'Updating...' : 'Update Location'}
+                  </button>
+                </form>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {Object.values(PRESET_ZIP_REGIONS).map((reg) => (
+                    <button
+                      key={reg.zip}
+                      type="button"
+                      onClick={() => {
+                        void lookupAndResolveZip(reg.zip, false, '');
+                      }}
+                      className={`px-2.5 py-1.5 text-xs font-mono rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        zipCode === reg.zip && !currentRegion.streetAddress
+                          ? 'bg-slate-900 text-white font-semibold'
+                          : 'bg-slate-100 text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {reg.zip} {reg.city}
+                    </button>
+                  ))}
                 </div>
 
                 {zipStatusMessage && (
@@ -3861,147 +4237,148 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="flex-1 max-w-[1360px] w-full mx-auto px-3.5 sm:px-6 py-4 sm:py-8 space-y-4 sm:space-y-6">
-        {/* Maximum Trip Budget Guardrail & Over-Budget Alert Banner */}
-        <BudgetGuardrailBanner
-          maxBudget={maxBudget}
-          onUpdateMaxBudget={setMaxBudget}
-          strategyMode={strategyMode}
-          onSetStrategyMode={setStrategyMode}
-          activeStrategyTotal={activeStrategyTotal}
-          activeStrategyLabel={activeStrategyLabel}
-          splitGrandTotal={pricingAnalysis.splitGrandTotal}
-          extraSavingsFromSplit={pricingAnalysis.extraSavingsOverBestSingle}
-          useStoreBrands={useStoreBrands}
-          onEnableStoreBrands={() => setUseStoreBrands(true)}
-          useLoyaltyCards={useLoyaltyCards}
-          onEnableLoyaltyCards={() => setUseLoyaltyCards(true)}
-          topCostItems={topCostImpactItems}
-          onDecreaseItemQty={(itemId) => updateQty(itemId, -1)}
-          onRemoveItem={removeItem}
-          onSortByCostImpact={() => {
-            setActiveSection('comparator');
-            setListSortBy('total_cost_impact');
-          }}
-        />
-
-        {/* Weekly Specials & Significant Price Drop Notification Center for Active Stores */}
-        <WeeklySpecialsAlertCenter
-          cart={cart}
-          activeStoreIds={activeStoreIds}
-          getStoreMeta={getStoreMeta}
-          getStorePricingEntry={getStorePricingEntry}
-          useLoyaltyCards={useLoyaltyCards}
-          onEnableLoyaltyCards={() => setUseLoyaltyCards(true)}
-          onApplySpecialToCartItem={handleApplySpecialToCartItem}
-          onApplyAllSpecialsToCart={handleApplyAllSpecialsToCart}
-        />
-
-        {/* Top Selected Stores Scoreboard Strip (Horizontal Scroll-Snap on Mobile, Grid on Desktop) */}
-        <section
-          aria-label="Store Totals Overview"
-          className={`flex md:grid overflow-x-auto md:overflow-visible snap-x snap-mandatory pb-1 md:pb-0 ${
-            pricingAnalysis.singleStoreTotals.length === 1
-              ? 'md:grid-cols-1'
-              : pricingAnalysis.singleStoreTotals.length === 2
-              ? 'md:grid-cols-2'
-              : pricingAnalysis.singleStoreTotals.length >= 4
-              ? 'md:grid-cols-2 lg:grid-cols-4'
-              : 'md:grid-cols-3'
-          } gap-3.5 sm:gap-5`}
-        >
-          {pricingAnalysis.singleStoreTotals.map((storeSummary) => {
-            const isBestOverall =
-              pricingAnalysis.cheapestSingleStore.storeId === storeSummary.storeId;
-            const bucketArr = pricingAnalysis.buckets[storeSummary.storeId] || [];
-            const splitBucketCount = bucketArr.length;
-            const splitBucketSubtotal = bucketArr.reduce((s, i) => s + i.lineTotal, 0);
-
-            return (
-              <div
-                key={storeSummary.storeId}
-                className={`min-w-[265px] sm:min-w-[290px] md:min-w-0 snap-center shrink-0 bg-white rounded-xl p-4 sm:p-5 border transition-all flex flex-col justify-between ${
-                  strategyMode === 'best_overall' && isBestOverall
-                    ? 'border-emerald-600 ring-1 ring-emerald-600'
-                    : 'border-slate-200'
-                }`}
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="text-xs text-slate-500 flex items-center gap-1.5">
-                        <span>{storeSummary.meta.loyaltyName}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono">
-                          {storeSummary.branch.distanceMiles.toFixed(1)} mi away
-                        </span>
-                      </div>
-                      <h2 className="text-base font-bold text-slate-900 mt-0.5">
-                        {isLookingUpStores
-                          ? `${storeSummary.meta.name} (ZIP ${zipCode})`
-                          : storeSummary.branch.storeName}
-                      </h2>
-                    </div>
-
-                    {isBestOverall && (
-                      <span className="text-xs font-semibold text-emerald-700 whitespace-nowrap shrink-0">
-                        Best 1-Store Winner
-                      </span>
-                    )}
-                  </div>
-
-                  <p className="text-xs text-slate-500 mt-1">
-                    {isLookingUpStores
-                      ? `Locating nearest verified ${storeSummary.meta.shortName} address for ZIP ${zipCode}...`
-                      : storeSummary.branch.address}
-                  </p>
-                </div>
-
-                <div className="mt-5 pt-4 border-t border-slate-100 flex items-baseline justify-between gap-4">
-                  <div>
-                    <div className="text-xs text-slate-500">
-                      {strategyMode === 'best_overall'
-                        ? 'Full Cart Total (incl. tax)'
-                        : `Split-Trip Stop (${splitBucketCount} items)`}
-                    </div>
-                    <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-0.5">
-                      {strategyMode === 'best_overall'
-                        ? `$${storeSummary.grandTotal.toFixed(2)}`
-                        : `$${splitBucketSubtotal.toFixed(2)}`}
-                    </div>
-                  </div>
-
-                  <div className="text-right text-xs text-slate-500 font-mono tabular-nums">
-                    <div>Subtotal: ${storeSummary.subtotal.toFixed(2)}</div>
-                    <div>
-                      Tax ({(storeSummary.branch.taxRate * 100).toFixed(1)}%): $
-                      {storeSummary.tax.toFixed(2)}
-                    </div>
-                    {includeGasEstimate && (
-                      <div>Fuel: +${storeSummary.gasCost.toFixed(2)}</div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </section>
-
-        {/* Geographic Coordinate Map & Split-Store Distance Cost Visualizer */}
-        <StoreDistanceMapVisualizer
-          currentRegion={currentRegion}
-          singleStoreTotals={pricingAnalysis.singleStoreTotals}
-          cheapestSingleStore={pricingAnalysis.cheapestSingleStore}
-          buckets={pricingAnalysis.buckets}
-          strategyMode={strategyMode}
-          onSetStrategyMode={setStrategyMode}
-          includeGasEstimate={includeGasEstimate}
-          onToggleIncludeGas={() => setIncludeGasEstimate((v) => !v)}
-          extraSavingsOverBestSingle={pricingAnalysis.extraSavingsOverBestSingle}
-        />
-
         {/* SECTION 1: GROCERY LIST BUILDER, EDITOR & PRICE COMPARATOR */}
         {activeSection === 'comparator' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+          <div className="space-y-4 sm:space-y-6">
+            {/* Maximum Trip Budget Guardrail & Over-Budget Alert Banner */}
+            <BudgetGuardrailBanner
+              maxBudget={maxBudget}
+              onUpdateMaxBudget={setMaxBudget}
+              strategyMode={strategyMode}
+              onSetStrategyMode={setStrategyMode}
+              activeStrategyTotal={activeStrategyTotal}
+              activeStrategyLabel={activeStrategyLabel}
+              splitGrandTotal={pricingAnalysis.splitGrandTotal}
+              extraSavingsFromSplit={pricingAnalysis.extraSavingsOverBestSingle}
+              useStoreBrands={useStoreBrands}
+              onEnableStoreBrands={() => setUseStoreBrands(true)}
+              useLoyaltyCards={useLoyaltyCards}
+              onEnableLoyaltyCards={() => setUseLoyaltyCards(true)}
+              topCostItems={topCostImpactItems}
+              onDecreaseItemQty={(itemId) => updateQty(itemId, -1)}
+              onRemoveItem={removeItem}
+              onSortByCostImpact={() => {
+                setActiveSection('comparator');
+                setListSortBy('total_cost_impact');
+              }}
+            />
+
+            {/* Weekly Specials & Significant Price Drop Notification Center for Active Stores */}
+            <WeeklySpecialsAlertCenter
+              cart={cart}
+              activeStoreIds={activeStoreIds}
+              getStoreMeta={getStoreMeta}
+              getStorePricingEntry={getStorePricingEntry}
+              useLoyaltyCards={useLoyaltyCards}
+              onEnableLoyaltyCards={() => setUseLoyaltyCards(true)}
+              onApplySpecialToCartItem={handleApplySpecialToCartItem}
+              onApplyAllSpecialsToCart={handleApplyAllSpecialsToCart}
+            />
+
+            {/* Top Selected Stores Scoreboard Strip (Horizontal Scroll-Snap on Mobile, Grid on Desktop) */}
+            <section
+              aria-label="Store Totals Overview"
+              className={`flex md:grid overflow-x-auto md:overflow-visible snap-x snap-mandatory pb-1 md:pb-0 ${
+                pricingAnalysis.singleStoreTotals.length === 1
+                  ? 'md:grid-cols-1'
+                  : pricingAnalysis.singleStoreTotals.length === 2
+                  ? 'md:grid-cols-2'
+                  : pricingAnalysis.singleStoreTotals.length >= 4
+                  ? 'md:grid-cols-2 lg:grid-cols-4'
+                  : 'md:grid-cols-3'
+              } gap-3.5 sm:gap-5`}
+            >
+              {pricingAnalysis.singleStoreTotals.map((storeSummary) => {
+                const isBestOverall =
+                  pricingAnalysis.cheapestSingleStore.storeId === storeSummary.storeId;
+                const bucketArr = pricingAnalysis.buckets[storeSummary.storeId] || [];
+                const splitBucketCount = bucketArr.length;
+                const splitBucketSubtotal = bucketArr.reduce((s, i) => s + i.lineTotal, 0);
+
+                return (
+                  <div
+                    key={storeSummary.storeId}
+                    className={`min-w-[265px] sm:min-w-[290px] md:min-w-0 snap-center shrink-0 bg-white rounded-xl p-4 sm:p-5 border transition-all flex flex-col justify-between ${
+                      strategyMode === 'best_overall' && isBestOverall
+                        ? 'border-emerald-600 ring-1 ring-emerald-600'
+                        : 'border-slate-200'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="text-xs text-slate-500 flex items-center gap-1.5">
+                            <span>{storeSummary.meta.loyaltyName}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono">
+                              {storeSummary.branch.distanceMiles.toFixed(1)} mi away
+                            </span>
+                          </div>
+                          <h2 className="text-base font-bold text-slate-900 mt-0.5">
+                            {isLookingUpStores
+                              ? `${storeSummary.meta.name} (ZIP ${zipCode})`
+                              : storeSummary.branch.storeName}
+                          </h2>
+                        </div>
+
+                        {isBestOverall && (
+                          <span className="text-xs font-semibold text-emerald-700 whitespace-nowrap shrink-0">
+                            Best 1-Store Winner
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="text-xs text-slate-500 mt-1">
+                        {isLookingUpStores
+                          ? `Locating nearest verified ${storeSummary.meta.shortName} address for ZIP ${zipCode}...`
+                          : storeSummary.branch.address}
+                      </p>
+                    </div>
+
+                    <div className="mt-5 pt-4 border-t border-slate-100 flex items-baseline justify-between gap-4">
+                      <div>
+                        <div className="text-xs text-slate-500">
+                          {strategyMode === 'best_overall'
+                            ? 'Full Cart Total (incl. tax)'
+                            : `Split-Trip Stop (${splitBucketCount} items)`}
+                        </div>
+                        <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-0.5">
+                          {strategyMode === 'best_overall'
+                            ? `$${storeSummary.grandTotal.toFixed(2)}`
+                            : `$${splitBucketSubtotal.toFixed(2)}`}
+                        </div>
+                      </div>
+
+                      <div className="text-right text-xs text-slate-500 font-mono tabular-nums">
+                        <div>Subtotal: ${storeSummary.subtotal.toFixed(2)}</div>
+                        <div>
+                          Tax ({(storeSummary.branch.taxRate * 100).toFixed(1)}%): $
+                          {storeSummary.tax.toFixed(2)}
+                        </div>
+                        {includeGasEstimate && (
+                          <div>Fuel: +${storeSummary.gasCost.toFixed(2)}</div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </section>
+
+            {/* Geographic Coordinate Map & Split-Store Distance Cost Visualizer */}
+            <StoreDistanceMapVisualizer
+              currentRegion={currentRegion}
+              singleStoreTotals={pricingAnalysis.singleStoreTotals}
+              cheapestSingleStore={pricingAnalysis.cheapestSingleStore}
+              buckets={pricingAnalysis.buckets}
+              strategyMode={strategyMode}
+              onSetStrategyMode={setStrategyMode}
+              includeGasEstimate={includeGasEstimate}
+              onToggleIncludeGas={() => setIncludeGasEstimate((v) => !v)}
+              extraSavingsOverBestSingle={pricingAnalysis.extraSavingsOverBestSingle}
+            />
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             {/* Left 8 Columns: Grocery List Input Studio + Editable Comparison Table */}
             <div className="lg:col-span-8 space-y-6">
               {/* GROCERY LIST INPUT & BUILDER CARD */}
@@ -4093,8 +4470,18 @@ export default function App() {
 
                     <button
                       type="button"
+                      onClick={() => setShowKeepImportModal(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-950 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      title="Import a grocery checklist from Google Keep (clipboard paste, Takeout .json/.html, or screenshot)"
+                    >
+                      <StickyNote className="w-3.5 h-3.5 text-amber-700" />
+                      <span>Import Keep Note</span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => setShowBulkPastePanel((v) => !v)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         showBulkPastePanel
                           ? 'bg-slate-900 text-white border-slate-900'
                           : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
@@ -4170,7 +4557,10 @@ export default function App() {
 
                 {/* LIGHTWEIGHT 'SCAN SHELF TAG' UNIT-PRICE NORMALIZER & SIDE-BY-SIDE COMPARATOR */}
                 {showShelfNormalizer && (
-                  <div className="pt-3 border-t border-slate-200 space-y-3">
+                  <div
+                    ref={shelfNormalizerRef}
+                    className="pt-3 border-t border-slate-200 space-y-3 scroll-mt-20"
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <Scale className="w-4 h-4 text-emerald-700" />
@@ -4206,87 +4596,6 @@ export default function App() {
                         </button>
                       </div>
                     </div>
-
-                    {/* LIVE IN-APP REAR CAMERA VIEWFINDER (Prevents jumping to Google Photos) */}
-                    {activeCameraTarget && (
-                      <div className="p-3.5 bg-slate-900 text-white rounded-xl space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 text-xs font-semibold">
-                            <Camera className="w-4 h-4 text-emerald-400" />
-                            <span>
-                              Live Shelf Tag Scanner —{' '}
-                              {activeCameraTarget.mode === 'slot'
-                                ? `Package ${activeCameraTarget.slot}`
-                                : activeCameraTarget.entry.item.name}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={stopLiveCameraScan}
-                            className="text-xs text-slate-300 hover:text-white inline-flex items-center gap-1"
-                          >
-                            <X className="w-4 h-4" />
-                            <span>Close Camera</span>
-                          </button>
-                        </div>
-
-                        {cameraStreamError ? (
-                          <div className="p-3 bg-slate-800 border border-slate-700 rounded-lg text-xs text-amber-300 space-y-2">
-                            <p>{cameraStreamError}</p>
-                          </div>
-                        ) : (
-                          <div className="relative rounded-lg overflow-hidden bg-black aspect-video max-h-60 mx-auto flex items-center justify-center border border-slate-700">
-                            <video
-                              ref={videoRef}
-                              autoPlay
-                              playsInline
-                              muted
-                              className="w-full h-full object-cover"
-                            />
-                            {/* Alignment Reticle for Shelf Tag */}
-                            <div className="pointer-events-none absolute inset-4 border-2 border-dashed border-emerald-400/80 rounded-lg flex items-end justify-center pb-2">
-                              <span className="px-2 py-0.5 text-[10px] font-medium bg-black/70 text-emerald-300 rounded">
-                                Center shelf price & unit weight inside box
-                              </span>
-                            </div>
-                          </div>
-                        )}
-
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                          {!cameraStreamError && (
-                            <button
-                              type="button"
-                              onClick={handleCaptureLiveVideoFrame}
-                              className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors cursor-pointer"
-                            >
-                              <Camera className="w-4 h-4" />
-                              <span>Capture Shelf Tag Now</span>
-                            </button>
-                          )}
-
-                          <label className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors cursor-pointer">
-                            <input
-                              type="file"
-                              accept="image/*"
-                              capture="environment"
-                              onChange={(e) => {
-                                if (activeCameraTarget.mode === 'row') {
-                                  handleRowShelfTagScan(
-                                    e,
-                                    activeCameraTarget.entry,
-                                    activeCameraTarget.store
-                                  );
-                                } else {
-                                  handleShelfTagFileChange(e, activeCameraTarget.slot);
-                                }
-                              }}
-                              className="sr-only"
-                            />
-                            <span>Take / Pick Photo Instead</span>
-                          </label>
-                        </div>
-                      </div>
-                    )}
 
                     {/* Inline Manual Fallback Warning if Scan Times Out or Fails */}
                     {scanTagError && (
@@ -5527,7 +5836,6 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setShowShelfNormalizer(true);
                                     void startLiveCameraScan({
                                       mode: 'row',
                                       entry: {
@@ -5538,7 +5846,6 @@ export default function App() {
                                       },
                                       store: chosenStore,
                                     });
-                                    window.scrollTo({ top: 0, behavior: 'smooth' });
                                   }}
                                   className="px-2.5 min-h-[40px] text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg inline-flex items-center gap-1"
                                 >
@@ -5623,7 +5930,6 @@ export default function App() {
                                         <button
                                           type="button"
                                           onClick={() => {
-                                            setShowShelfNormalizer(true);
                                             void startLiveCameraScan({
                                               mode: 'row',
                                               entry: {
@@ -5634,7 +5940,6 @@ export default function App() {
                                               },
                                               store: chosenStore,
                                             });
-                                            window.scrollTo({ top: 0, behavior: 'smooth' });
                                           }}
                                           className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer"
                                         >
@@ -6118,7 +6423,6 @@ export default function App() {
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      setShowShelfNormalizer(true);
                                       void startLiveCameraScan({
                                         mode: 'row',
                                         entry: {
@@ -6129,7 +6433,6 @@ export default function App() {
                                         },
                                         store: chosenStore,
                                       });
-                                      window.scrollTo({ top: 0, behavior: 'smooth' });
                                     }}
                                     title={`Open live camera to scan shelf tag for ${item.name}`}
                                     aria-label={`Scan shelf tag for ${item.name}`}
@@ -6567,6 +6870,7 @@ export default function App() {
                 )}
               </div>
             </aside>
+            </div>
           </div>
         )}
 
@@ -7070,6 +7374,7 @@ export default function App() {
         {/* SECTION 5: SHOPPING LIST MANAGER (Multi-List Workspace, Per-List Budgets & JSON Backup) */}
         {activeSection === 'shopping_lists' && (
           <ShoppingListManager
+            key={`list-mgr-${savedListSyncVersion}`}
             cart={cart}
             maxBudget={maxBudget}
             onReplaceCart={handleReplaceCartFromListManager}
@@ -7077,6 +7382,7 @@ export default function App() {
             onUpdateMaxBudget={setMaxBudget}
             estimateListBestTotal={estimateListBestTotal}
             onJumpToComparator={() => setActiveSection('comparator')}
+            onOpenKeepImport={() => setShowKeepImportModal(true)}
           />
         )}
 
@@ -7100,9 +7406,19 @@ export default function App() {
               setActiveSection('comparator');
               void handleRefreshAllCartPrices(true);
             }}
+            onOpenKeepImport={() => setShowKeepImportModal(true)}
           />
         )}
       </main>
+
+      {/* Google Keep Notes Importer Modal */}
+      <KeepNotesImportModal
+        isOpen={showKeepImportModal}
+        onClose={() => setShowKeepImportModal(false)}
+        onImportKeepList={handleImportFromKeepNotes}
+        dataMode={dataMode}
+        scanKeepEndpoint={getApiEndpoint('/api/scan-keep-note')}
+      />
 
       {/* Quiet Footer */}
       <footer className="bg-white border-t border-slate-200 px-4 sm:px-6 py-5 mt-8 sm:mt-12">
@@ -7150,6 +7466,134 @@ export default function App() {
         </div>
       </footer>
 
+      {/* Full-Screen Live Camera Shelf Tag Scanner Modal (Opens instantly on screen with zero scrolling) */}
+      {activeCameraTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-sm flex flex-col justify-between sm:items-center sm:justify-center sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Live Shelf Tag Camera Scanner"
+        >
+          <div className="w-full h-full sm:h-auto sm:max-w-lg sm:rounded-2xl bg-slate-900 text-white sm:border sm:border-slate-700 flex flex-col justify-between overflow-hidden shadow-2xl">
+            {/* Top Camera Header */}
+            <div className="px-4 py-3.5 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center shrink-0">
+                  <Camera className="w-4 h-4 text-emerald-400" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-white truncate">
+                    Live Shelf Tag Scanner
+                  </div>
+                  <div className="text-[11px] text-slate-400 truncate">
+                    {activeCameraTarget.mode === 'slot'
+                      ? `Package ${activeCameraTarget.slot} · Normalizes $/oz, $/lb, $/fl oz`
+                      : `Updating ${activeCameraTarget.entry.item.name} (${getStoreMeta(activeCameraTarget.store).shortName})`}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={stopLiveCameraScan}
+                aria-label="Close Live Camera"
+                className="w-10 h-10 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Live Rear-Camera Viewfinder Area */}
+            <div className="flex-1 flex flex-col items-center justify-center p-4 bg-black">
+              {cameraStreamError ? (
+                <div className="w-full p-5 bg-slate-900 border border-amber-500/40 rounded-2xl text-center space-y-2.5">
+                  <Camera className="w-8 h-8 text-amber-400 mx-auto" />
+                  <p className="text-sm font-semibold text-amber-200">
+                    Live Camera Stream Unavailable
+                  </p>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    {cameraStreamError}
+                  </p>
+                </div>
+              ) : (
+                <div className="relative w-full aspect-[4/3] sm:aspect-video max-h-[60vh] rounded-2xl overflow-hidden bg-slate-950 border border-slate-700 flex items-center justify-center">
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className="w-full h-full object-cover"
+                  />
+                  {/* Alignment Reticle for Shelf Tag */}
+                  <div className="pointer-events-none absolute inset-4 sm:inset-6 border-2 border-dashed border-emerald-400/90 rounded-xl flex items-end justify-center pb-3">
+                    <span className="px-3 py-1 text-[11px] font-semibold bg-black/75 text-emerald-300 rounded-lg">
+                      Center shelf price & package weight inside box
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Thumb-Zone Action Controls */}
+            <div className="p-4 pb-[max(1rem,env(safe-area-inset-bottom))] bg-slate-900 border-t border-slate-800 flex flex-col gap-2.5">
+              {!cameraStreamError && (
+                <button
+                  type="button"
+                  onClick={handleCaptureLiveVideoFrame}
+                  className="w-full min-h-[52px] inline-flex items-center justify-center gap-2 py-3 px-4 text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] rounded-xl transition-all cursor-pointer"
+                >
+                  <Camera className="w-5 h-5" />
+                  <span>Capture Shelf Tag Now</span>
+                </button>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <label className="min-h-[46px] inline-flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-semibold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl transition-colors cursor-pointer">
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={(e) => {
+                      if (activeCameraTarget.mode === 'row') {
+                        handleRowShelfTagScan(
+                          e,
+                          activeCameraTarget.entry,
+                          activeCameraTarget.store
+                        );
+                      } else {
+                        handleShelfTagFileChange(e, activeCameraTarget.slot);
+                      }
+                    }}
+                    className="sr-only"
+                  />
+                  <Camera className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>Take / Pick Photo</span>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const currentTarget = activeCameraTarget;
+                    stopLiveCameraScan();
+                    if (currentTarget.mode === 'row') {
+                      startEditingRow(currentTarget.entry);
+                    } else {
+                      setActiveSection('comparator');
+                      setShowShelfNormalizer(true);
+                      scrollToShelfNormalizer();
+                    }
+                  }}
+                  className="min-h-[46px] inline-flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-semibold text-slate-300 bg-slate-800/70 hover:bg-slate-800 border border-slate-700 rounded-xl transition-colors cursor-pointer"
+                >
+                  <Scale className="w-4 h-4 text-slate-400 shrink-0" />
+                  <span>Enter Manually</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Fixed Mobile Bottom Thumb Navigation & Quick-Scan Bar */}
       <nav
         aria-label="Mobile Bottom Navigation"
@@ -7158,11 +7602,12 @@ export default function App() {
         <button
           type="button"
           onClick={() => {
+            stopLiveCameraScan();
             setActiveSection('comparator');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            window.scrollTo({ top: 0, behavior: 'auto' });
           }}
           className={`flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-semibold transition-colors active:scale-[0.97] ${
-            activeSection === 'comparator'
+            activeSection === 'comparator' && !activeCameraTarget
               ? 'text-emerald-800 bg-emerald-50'
               : 'text-slate-600'
           }`}
@@ -7174,8 +7619,9 @@ export default function App() {
         <button
           type="button"
           onClick={() => {
+            stopLiveCameraScan();
             setActiveSection('shopping_lists');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            window.scrollTo({ top: 0, behavior: 'auto' });
           }}
           className={`flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-semibold transition-colors active:scale-[0.97] ${
             activeSection === 'shopping_lists'
@@ -7190,11 +7636,13 @@ export default function App() {
         <button
           type="button"
           onClick={() => {
-            setActiveSection('comparator');
-            setShowShelfNormalizer(true);
             void startLiveCameraScan({ mode: 'slot', slot: 'A' });
           }}
-          className="flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-bold text-white bg-emerald-700 active:bg-emerald-800 active:scale-[0.97]"
+          className={`flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-bold text-white transition-all active:scale-[0.97] ${
+            activeCameraTarget
+              ? 'bg-emerald-900 ring-2 ring-emerald-400'
+              : 'bg-emerald-700 active:bg-emerald-800'
+          }`}
         >
           <Camera className="w-[18px] h-[18px] mb-0.5" />
           <span className="truncate">Scan Tag</span>
@@ -7203,8 +7651,9 @@ export default function App() {
         <button
           type="button"
           onClick={() => {
-            openRecipeReceiptStudio('recipes');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            stopLiveCameraScan();
+            openRecipeReceiptStudio('receipts');
+            window.scrollTo({ top: 0, behavior: 'auto' });
           }}
           className={`flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-semibold transition-colors active:scale-[0.97] ${
             activeSection === 'recipes_receipts'
@@ -7219,8 +7668,9 @@ export default function App() {
         <button
           type="button"
           onClick={() => {
+            stopLiveCameraScan();
             setActiveSection('catalog');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            window.scrollTo({ top: 0, behavior: 'auto' });
           }}
           className={`flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-semibold transition-colors active:scale-[0.97] ${
             activeSection === 'catalog'
@@ -7235,8 +7685,9 @@ export default function App() {
         <button
           type="button"
           onClick={() => {
+            stopLiveCameraScan();
             setActiveSection('guide_changelog');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            window.scrollTo({ top: 0, behavior: 'auto' });
           }}
           className={`flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-semibold transition-colors active:scale-[0.97] ${
             activeSection === 'guide_changelog'

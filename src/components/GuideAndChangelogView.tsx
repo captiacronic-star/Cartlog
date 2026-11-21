@@ -15,6 +15,7 @@ import {
   Globe,
   Pencil,
   Smartphone,
+  StickyNote,
 } from 'lucide-react';
 
 interface GuideAndChangelogViewProps {
@@ -32,6 +33,7 @@ interface GuideAndChangelogViewProps {
   onOpenStoreManager: () => void;
   onSortByCostImpact: () => void;
   onFetchOnlinePrices?: () => void;
+  onOpenKeepImport?: () => void;
 }
 
 interface GuideWorkflowStep {
@@ -61,6 +63,20 @@ interface ChangelogRelease {
 }
 
 const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: 'v3.1.0',
+    date: 'November 21, 2026',
+    category: 'List & Budget Tools',
+    headline: 'Import Shopping Lists from Google Keep Notes',
+    summary:
+      'Added a dedicated Google Keep importer supporting instant clipboard checklist paste, Google Takeout .json/.html multi-note uploads, and Keep screenshot extraction.',
+    highlights: [
+      'Smart Keep Checklist Parser: Automatically detects unchecked ([ ], ☐) and already checked-off ([x], ☑, ✓) items, parses quantities, package sizes, and grocery categories, and skips checked-off items by default.',
+      'Google Takeout File & Multi-Note Picker: Upload one or more Keep .json or .html export files and search/select the exact grocery note to import.',
+      'Keep Screenshot OCR: Upload a screenshot of any Google Keep checklist from your phone to extract unchecked items with zero price hallucination.',
+      'Direct Cart & Lists Manager Sync: Append or replace your active list, optionally save the Keep note as a named list in Lists Manager, and trigger live online pricing in one tap.',
+    ],
+  },
   {
     version: 'v3.0.0',
     date: 'November 21, 2026',
@@ -215,6 +231,7 @@ export default function GuideAndChangelogView({
   onOpenStoreManager,
   onSortByCostImpact,
   onFetchOnlinePrices,
+  onOpenKeepImport,
 }: GuideAndChangelogViewProps) {
   const [activeTab, setActiveTab] = useState<'guide' | 'changelog'>(initialTab);
   const [changelogCategory, setChangelogCategory] = useState<string>('All');
@@ -289,6 +306,27 @@ export default function GuideAndChangelogView({
       actionLabel: 'Open Shopping List Manager',
       onAction: () => onOpenSection('shopping_lists'),
       icon: <FolderKanban className="w-4 h-4 text-emerald-700" />,
+    },
+    {
+      stepNumber: '04b. Import from Google Keep Notes',
+      title: 'Import Grocery Checklists from Google Keep',
+      subtitle: 'Clipboard paste, Keep Takeout .json/.html & screenshots',
+      summary:
+        'Bring your existing Google Keep grocery checklists straight into CartScout without retyping a single item.',
+      bullets: [
+        'Tap "Import Keep Note" in the Quick Add bar or "Import from Keep" inside Shopping List Manager.',
+        'Paste directly from Google Keep (auto-skips already checked-off items), upload Google Takeout Keep .json/.html files, or upload a screenshot of your Keep checklist.',
+        'Review quantities, toggle items, choose Append or Replace, and optionally fetch live online prices right after import.',
+      ],
+      actionLabel: 'Open Google Keep Importer',
+      onAction: () => {
+        if (onOpenKeepImport) {
+          onOpenKeepImport();
+        } else {
+          onOpenSection('comparator');
+        }
+      },
+      icon: <StickyNote className="w-4 h-4 text-amber-700" />,
     },
     {
       stepNumber: '05. Trip Strategy & Budget Guardrail',
@@ -415,7 +453,7 @@ export default function GuideAndChangelogView({
             <span className="font-semibold text-emerald-800">CartScout Documentation</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono font-semibold text-slate-700">
-              Current Release v3.0.0
+              Current Release v3.1.0
             </span>
             <span aria-hidden="true">·</span>
             <span>Updated Nov 21, 2026</span>
