@@ -10,8 +10,8 @@ import {
   isOfficialUrlForStore,
   isGroundingChunkForStore,
   isVertexGroundingRedirectUrl,
-} from './src/utils/storeWebsites';
-import { fetchDirectOfficialStorePrice } from './src/utils/directStoreCatalogScraper';
+} from './src/utils/storeWebsites.ts';
+import { fetchDirectOfficialStorePrice } from './src/utils/directStoreCatalogScraper.ts';
 
 const app = express();
 const PORT = 3000;
@@ -220,6 +220,8 @@ const VERIFIED_STORES_DB: Record<'food_city' | 'food_lion' | 'walmart', Verified
     { storeName: 'Food City #664 — Clinchfield St', address: '300 Clinchfield St, Kingsport, TN 37660', lat: 36.5484, lon: -82.5618 },
     { storeName: 'Food City #823 — Cook St', address: '151 Cook St, Abingdon, VA 24210', lat: 36.7069, lon: -81.9585 },
     { storeName: 'Food City #816 — Bonham Rd', address: '1320 Euclid Ave, Bristol, VA 24201', lat: 36.6054, lon: -82.1997 },
+    { storeName: 'Food City #849 — West Lee Hwy', address: '145 W Lee Hwy, Chilhowie, VA 24319', lat: 36.7972, lon: -81.6841 },
+    { storeName: 'Food City #848 — North Main St', address: '1025 N Main St, Marion, VA 24354', lat: 36.8465, lon: -81.5012 },
     { storeName: 'Food City #850 — West Lee Hwy', address: '155 W Lee Hwy, Wytheville, VA 24382', lat: 36.9445, lon: -81.0968 },
     { storeName: 'Food City #859 — Tyler Ave', address: '1701 Tyler Ave, Radford, VA 24141', lat: 37.1229, lon: -80.5692 },
     { storeName: 'Food City #706 — East Brainerd Rd', address: '7804 E Brainerd Rd, Chattanooga, TN 37421', lat: 35.0112, lon: -85.1518 },
@@ -236,6 +238,7 @@ const VERIFIED_STORES_DB: Record<'food_city' | 'food_lion' | 'walmart', Verified
     { storeName: 'Food Lion — Dolly Parton Pkwy', address: '726 Dolly Parton Pkwy, Sevierville, TN 37862', lat: 35.8689, lon: -83.5435 },
     { storeName: 'Food Lion #894 — Bristol Hwy', address: '3120 Bristol Hwy, Johnson City, TN 37601', lat: 36.3641, lon: -82.3712 },
     { storeName: 'Food Lion #463 — Village Blvd', address: '845 Village Blvd, Abingdon, VA 24210', lat: 36.7165, lon: -81.9462 },
+    { storeName: 'Food Lion #592 — North Main St', address: '945 N Main St, Marion, VA 24354', lat: 36.8442, lon: -81.5038 },
     { storeName: 'Food Lion #347 — North 4th St', address: '1155 N 4th St, Wytheville, VA 24382', lat: 36.9589, lon: -81.0872 },
     { storeName: 'Food Lion #502 — Tyler Ave', address: '1200 Tyler Ave, Radford, VA 24141', lat: 37.1274, lon: -80.5731 },
     { storeName: 'Food Lion — Bennington St SE', address: '2110 Bennington St SE, Roanoke, VA 24014', lat: 37.2485, lon: -79.9182 },
@@ -252,6 +255,7 @@ const VERIFIED_STORES_DB: Record<'food_city' | 'food_lion' | 'walmart', Verified
     { storeName: 'Walmart Supercenter #1080 — Browns Mill Rd', address: '3111 Browns Mill Rd, Johnson City, TN 37604', lat: 36.3422, lon: -82.3885 },
     { storeName: 'Walmart Supercenter #599 — West Stone Dr', address: '2500 W Stone Dr, Kingsport, TN 37660', lat: 36.5592, lon: -82.6012 },
     { storeName: 'Walmart Supercenter #154 — Fifteen Mile Blvd', address: '16032 Fifteen Mile Blvd, Abingdon, VA 24211', lat: 36.7192, lon: -81.9301 },
+    { storeName: 'Walmart Supercenter #1336 — North Main St', address: '1193 N Main St, Marion, VA 24354', lat: 36.8512, lon: -81.4985 },
     { storeName: 'Walmart Supercenter #3270 — Commonwealth Dr', address: '345 Commonwealth Dr, Wytheville, VA 24382', lat: 36.9612, lon: -81.0665 },
     { storeName: 'Walmart Supercenter #2762 — Peppers Ferry Blvd', address: '7373 Peppers Ferry Blvd, Radford, VA 24141', lat: 37.1525, lon: -80.5562 },
     { storeName: 'Walmart Supercenter — Valley View Blvd NW', address: '4807 Valley View Blvd NW, Roanoke, VA 24012', lat: 37.3065, lon: -79.9612 },
@@ -1220,12 +1224,15 @@ app.post('/api/fetch-online-prices', async (req, res) => {
       })
     );
 
-    // Phase 2: Optional Gemini Google Search Grounding for any stores not yet resolved by direct catalog scraping
-    const unresolvedStores = sanitizedStores.filter((store) =>
-      sanitizedItems.some((item) => {
-        const existing = sanitizedResultsMap.get(item.id);
-        return !existing || !existing[store.id];
-      })
+    // Phase 2: Optional Gemini Google Search Grounding for any custom stores not resolved by direct catalog scraping
+    // (Skip food_lion when food_city/walmart are already resolved, as Food Lion gates regional prices behind a browser session cookie)
+    const unresolvedStores = sanitizedStores.filter(
+      (store) =>
+        store.id !== 'food_lion' &&
+        sanitizedItems.some((item) => {
+          const existing = sanitizedResultsMap.get(item.id);
+          return !existing || !existing[store.id];
+        })
     );
 
     if (unresolvedStores.length > 0 && process.env.GEMINI_API_KEY) {

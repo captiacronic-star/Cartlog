@@ -3,7 +3,7 @@ import {
   buildStoreItemSearchUrl,
   isBlockedDeliveryTextOrUrl,
   isOfficialUrlForStore,
-} from './storeWebsites';
+} from './storeWebsites.ts';
 
 export interface DirectCatalogPriceMatch {
   price: number;
@@ -405,6 +405,95 @@ function scoreCandidateProduct(
   return score;
 }
 
+export function parseFoodCityHtmlToMatch(
+  html: string,
+  item: { id: string; name: string; unit: string },
+  spec: ParsedTargetSpec
+): DirectCatalogPriceMatch | null {
+  if (!html || !html.includes('card-body__wrap')) return null;
+
+  const rawCards = html.split('card-body__wrap').slice(1, 24);
+  let bestCandidate: {
+    score: number;
+    price: number;
+    loyaltyPrice: number;
+    promoLabel: string;
+    title: string;
+  } | null = null;
+
+  for (const card of rawCards) {
+    const brandRaw =
+      card.match(/tile-item__product__brand[\s\S]*?<span[^>]*>([\s\S]*?)<\/span>/i)?.[1] || '';
+    const titleRaw =
+      card.match(/tile-item__product__title[^>]*title="([^"]+)"/i)?.[1] || '';
+    const sizeRaw =
+      card.match(/tile-item__product__size[^>]*>([\s\S]*?)<\/span>/i)?.[1] || '';
+    const priceAttr = card.match(/data-price="([^"]+)"/i)?.[1] || '';
+
+    const parsedPrice = parseFoodCityPriceString(priceAttr);
+    if (!parsedPrice) continue;
+
+    const brand = decodeHtmlEntities(brandRaw);
+    const title = decodeHtmlEntities(titleRaw);
+    const sizeText = decodeHtmlEntities(sizeRaw);
+    if (!title) continue;
+
+    if (
+      spec.avoidFrozen &&
+      /\bstrawberr/i.test(title) &&
+      /\bfood\s+club\b/i.test(brand) &&
+      !/\bfresh\b/i.test(title)
+    ) {
+      continue;
+    }
+
+    let adjustedRegular = parsedPrice.regularPrice;
+    let adjustedLoyalty = parsedPrice.loyaltyPrice;
+    let promoLabel = parsedPrice.promoLabel;
+
+    if (
+      spec.targetUnitCategory === 'lb' &&
+      spec.targetUnitValue > 1 &&
+      /\bper\s*lb\b/i.test(sizeText) &&
+      /\bbanana/i.test(title)
+    ) {
+      adjustedRegular = Number((adjustedRegular * spec.targetUnitValue).toFixed(2));
+      adjustedLoyalty = adjustedRegular;
+      promoLabel = `$${parsedPrice.regularPrice.toFixed(2)}/lb × ${spec.targetUnitValue} lb`;
+    }
+
+    const score = scoreCandidateProduct(spec, 'food_city', {
+      brand,
+      title,
+      sizeText,
+      price: adjustedRegular,
+    });
+
+    if (score < 25) continue;
+
+    if (!bestCandidate || score > bestCandidate.score) {
+      bestCandidate = {
+        score,
+        price: adjustedRegular,
+        loyaltyPrice: adjustedLoyalty,
+        promoLabel,
+        title: `${brand ? brand + ' ' : ''}${title}${sizeText ? ' (' + sizeText + ')' : ''}`.trim(),
+      };
+    }
+  }
+
+  if (!bestCandidate) return null;
+
+  return {
+    price: bestCandidate.price,
+    loyaltyPrice: bestCandidate.loyaltyPrice,
+    promoLabel: bestCandidate.promoLabel,
+    sourceLabel: 'foodcity.com',
+    sourceUrl: buildStoreItemSearchUrl('food_city', item.name, 'Food City'),
+    matchedProductTitle: bestCandidate.title,
+  };
+}
+
 export async function fetchFoodCityDirectPrice(item: {
   id: string;
   name: string;
@@ -435,87 +524,8 @@ export async function fetchFoodCityDirectPrice(item: {
       if (!res.ok) continue;
 
       const html = await res.text();
-      if (!html || !html.includes('card-body__wrap')) continue;
-
-      const rawCards = html.split('card-body__wrap').slice(1, 22);
-      let bestCandidate: {
-        score: number;
-        price: number;
-        loyaltyPrice: number;
-        promoLabel: string;
-        title: string;
-      } | null = null;
-
-      for (const card of rawCards) {
-        const brandRaw =
-          card.match(/tile-item__product__brand[\s\S]*?<span[^>]*>([\s\S]*?)<\/span>/i)?.[1] || '';
-        const titleRaw =
-          card.match(/tile-item__product__title[^>]*title="([^"]+)"/i)?.[1] || '';
-        const sizeRaw =
-          card.match(/tile-item__product__size[^>]*>([\s\S]*?)<\/span>/i)?.[1] || '';
-        const priceAttr = card.match(/data-price="([^"]+)"/i)?.[1] || '';
-
-        const parsedPrice = parseFoodCityPriceString(priceAttr);
-        if (!parsedPrice) continue;
-
-        const brand = decodeHtmlEntities(brandRaw);
-        const title = decodeHtmlEntities(titleRaw);
-        const sizeText = decodeHtmlEntities(sizeRaw);
-        if (!title) continue;
-
-        if (
-          spec.avoidFrozen &&
-          /\bstrawberr/i.test(title) &&
-          /\bfood\s+club\b/i.test(brand) &&
-          !/\bfresh\b/i.test(title)
-        ) {
-          continue;
-        }
-
-        let adjustedRegular = parsedPrice.regularPrice;
-        let adjustedLoyalty = parsedPrice.loyaltyPrice;
-        let promoLabel = parsedPrice.promoLabel;
-
-        if (
-          spec.targetUnitCategory === 'lb' &&
-          spec.targetUnitValue > 1 &&
-          /\bper\s*lb\b/i.test(sizeText) &&
-          /\bbanana/i.test(title)
-        ) {
-          adjustedRegular = Number((adjustedRegular * spec.targetUnitValue).toFixed(2));
-          adjustedLoyalty = adjustedRegular;
-          promoLabel = `$${parsedPrice.regularPrice.toFixed(2)}/lb × ${spec.targetUnitValue} lb`;
-        }
-
-        const score = scoreCandidateProduct(spec, 'food_city', {
-          brand,
-          title,
-          sizeText,
-          price: adjustedRegular,
-        });
-
-        if (score < 25) continue;
-
-        if (!bestCandidate || score > bestCandidate.score) {
-          bestCandidate = {
-            score,
-            price: adjustedRegular,
-            loyaltyPrice: adjustedLoyalty,
-            promoLabel,
-            title: `${brand ? brand + ' ' : ''}${title}${sizeText ? ' (' + sizeText + ')' : ''}`.trim(),
-          };
-        }
-      }
-
-      if (bestCandidate) {
-        const match: DirectCatalogPriceMatch = {
-          price: bestCandidate.price,
-          loyaltyPrice: bestCandidate.loyaltyPrice,
-          promoLabel: bestCandidate.promoLabel,
-          sourceLabel: 'foodcity.com',
-          sourceUrl: buildStoreItemSearchUrl('food_city', item.name, 'Food City'),
-          matchedProductTitle: bestCandidate.title,
-        };
+      const match = parseFoodCityHtmlToMatch(html, item, spec);
+      if (match) {
         DIRECT_PRICE_CACHE.set(cacheKey, { match, expiresAt: Date.now() + CACHE_TTL_MS });
         return match;
       }
@@ -525,6 +535,50 @@ export async function fetchFoodCityDirectPrice(item: {
   }
 
   DIRECT_PRICE_CACHE.set(cacheKey, { match: null, expiresAt: Date.now() + 60_000 });
+  return null;
+}
+
+export async function fetchFoodCityViaCorsJina(item: {
+  id: string;
+  name: string;
+  unit: string;
+}): Promise<DirectCatalogPriceMatch | null> {
+  const cacheKey = `food_city_cors::${item.name.toLowerCase()}::${item.unit.toLowerCase()}`;
+  const cached = DIRECT_PRICE_CACHE.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.match;
+  }
+
+  const spec = buildTargetProductSpec(item.name, item.unit);
+
+  for (const query of spec.cleanQueries.slice(0, 2)) {
+    const targetUrl = `https://www.foodcity.com/search/all/?Search=${encodeURIComponent(query)}`;
+    const jinaHtmlUrl = `https://r.jina.ai/${targetUrl}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 11000);
+    try {
+      const res = await fetch(jinaHtmlUrl, {
+        method: 'GET',
+        headers: {
+          'X-Return-Format': 'html',
+          'X-Target-Selector': '.tile-item, .card-body__wrap',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) continue;
+
+      const html = await res.text();
+      const match = parseFoodCityHtmlToMatch(html, item, spec);
+      if (match) {
+        DIRECT_PRICE_CACHE.set(cacheKey, { match, expiresAt: Date.now() + CACHE_TTL_MS });
+        return match;
+      }
+    } catch {
+      clearTimeout(timer);
+    }
+  }
+
   return null;
 }
 
@@ -748,8 +802,18 @@ export function isStrictlyValidSearchSnippetPrice(params: {
   itemUnit: string;
   storeId: string;
   storeName: string;
+  candidatePrice?: number;
 }): boolean {
-  const { blockText, titleText, resolvedUrl, itemName, itemUnit, storeId, storeName } = params;
+  const {
+    blockText,
+    titleText,
+    resolvedUrl,
+    itemName,
+    itemUnit,
+    storeId,
+    storeName,
+    candidatePrice = 3.0,
+  } = params;
   if (!resolvedUrl) return false;
   if (isBlockedDeliveryTextOrUrl(resolvedUrl) || isBlockedDeliveryTextOrUrl(titleText)) {
     return false;
@@ -760,14 +824,17 @@ export function isStrictlyValidSearchSnippetPrice(params: {
 
   try {
     const parsed = new URL(resolvedUrl);
+    const host = parsed.hostname.toLowerCase();
     const path = parsed.pathname.toLowerCase();
     if (
+      host.startsWith('business.walmart.com') ||
       path === '/' ||
       path === '' ||
       path.includes('/search') ||
       path.includes('/stores') ||
       path.includes('/browse/') ||
-      path.includes('/c/kp/')
+      path.includes('/content/') ||
+      path.includes('ctl_circulars')
     ) {
       return false;
     }
@@ -784,6 +851,22 @@ export function isStrictlyValidSearchSnippetPrice(params: {
   }
 
   const spec = buildTargetProductSpec(itemName, itemUnit);
-  const lowerTitle = `${titleText} ${blockText}`.toLowerCase();
-  return spec.coreTokens.some((tok) => lowerTitle.includes(tok));
+  const cleanedSnippet = `${titleText} ${blockText}`
+    .replace(/\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g, ' ')
+    .replace(/https?:\/\/[^\s)]+/g, ' ')
+    .replace(/\*+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const cfg = resolveStoreWebsiteConfig(storeId, storeName);
+  const canonicalStoreId = cfg ? cfg.storeId : storeId.toLowerCase();
+
+  const score = scoreCandidateProduct(spec, canonicalStoreId, {
+    brand: '',
+    title: cleanedSnippet,
+    sizeText: cleanedSnippet,
+    price: candidatePrice,
+  });
+
+  return score >= 25;
 }

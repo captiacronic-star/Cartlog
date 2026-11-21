@@ -42,9 +42,18 @@ jobs:
       - name: Install and initialize Capacitor Android wrapper
         run: |
           npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
-          if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
-            npx cap init "CartScout" "com.cartscout.groceryoptimizer" --web-dir dist
-          fi
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.cartscout.groceryoptimizer",
+            "appName": "CartScout",
+            "webDir": "dist",
+            "plugins": {
+              "CapacitorHttp": {
+                "enabled": true
+              }
+            }
+          }
+          EOF
           if [ ! -d android ]; then
             npx cap add android
           fi

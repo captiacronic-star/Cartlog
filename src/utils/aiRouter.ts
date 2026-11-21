@@ -1,11 +1,14 @@
-import { ExtractedShelfTag, ShelfTagUnitType } from './unitNormalizer';
+import type { ExtractedShelfTag, ShelfTagUnitType } from './unitNormalizer.ts';
 import {
   resolveStoreWebsiteConfig,
   buildStoreItemSearchUrl,
-  isBlockedDeliveryTextOrUrl,
-  isOfficialUrlForStore,
-} from './storeWebsites';
-import { isStrictlyValidSearchSnippetPrice } from './directStoreCatalogScraper';
+} from './storeWebsites.ts';
+import {
+  isStrictlyValidSearchSnippetPrice,
+  fetchDirectOfficialStorePrice,
+  fetchFoodCityViaCorsJina,
+  buildTargetProductSpec,
+} from './directStoreCatalogScraper.ts';
 
 export const SHELF_TAG_SYSTEM_PROMPT = `You are a strict optical shelf-tag and grocery package number extractor.
 Extract ONLY raw shelf tag and package numbers from the image into the exact JSON schema:
@@ -721,17 +724,80 @@ async function searchSingleStoreItemViaCorsWeb(
   citation: OnlineSourceCitation | null;
 }> {
   const websiteCfg = resolveStoreWebsiteConfig(store.id, store.name);
+  const canonicalStoreId = websiteCfg ? websiteCfg.storeId : store.id.toLowerCase();
+
+  // 1. Try direct official catalog fetch (succeeds in Capacitor native HTTP or same-origin environments)
+  try {
+    const directMatch = await fetchDirectOfficialStorePrice(store, item);
+    if (directMatch) {
+      return {
+        storeId: store.id,
+        match: {
+          price: directMatch.price,
+          loyaltyPrice: directMatch.loyaltyPrice,
+          promoLabel: directMatch.promoLabel,
+          sourceLabel: directMatch.sourceLabel,
+          sourceUrl: directMatch.sourceUrl,
+        },
+        citation: {
+          title: directMatch.matchedProductTitle
+            ? `${store.shortName}: ${directMatch.matchedProductTitle}`
+            : directMatch.sourceLabel,
+          uri: directMatch.sourceUrl,
+        },
+      };
+    }
+  } catch {
+    // Fall through to CORS reader extraction
+  }
+
+  // 2. For Food City, extract product cards directly from foodcity.com via Jina CORS HTML selector
+  if (canonicalStoreId === 'food_city') {
+    try {
+      const fcCorsMatch = await fetchFoodCityViaCorsJina(item);
+      if (fcCorsMatch) {
+        return {
+          storeId: store.id,
+          match: {
+            price: fcCorsMatch.price,
+            loyaltyPrice: fcCorsMatch.loyaltyPrice,
+            promoLabel: fcCorsMatch.promoLabel,
+            sourceLabel: fcCorsMatch.sourceLabel,
+            sourceUrl: fcCorsMatch.sourceUrl,
+          },
+          citation: {
+            title: fcCorsMatch.matchedProductTitle
+              ? `${store.shortName}: ${fcCorsMatch.matchedProductTitle}`
+              : fcCorsMatch.sourceLabel,
+            uri: fcCorsMatch.sourceUrl,
+          },
+        };
+      }
+    } catch {
+      // Fall through to search snippet lookup
+    }
+  }
+
+  // 3. Official domain search snippet fallback (scored via isStrictlyValidSearchSnippetPrice)
   const officialDomains = websiteCfg ? websiteCfg.domains : [];
   const primarySiteFilter = websiteCfg ? `site:${websiteCfg.displayDomain}` : store.shortName;
+  const spec = buildTargetProductSpec(item.name, item.unit);
   const primaryTerm = simplifyGrocerySearchTerm(item.name, item.unit, 'full');
   const nameOnlyTerm = simplifyGrocerySearchTerm(item.name, item.unit, 'name_only');
   const shortTerm = simplifyGrocerySearchTerm(item.name, item.unit, 'ultra_short');
+  const walmartCatalogQueries =
+    canonicalStoreId === 'walmart'
+      ? spec.cleanQueries
+          .slice(0, 2)
+          .map((q) => `site:walmart.com/c/kp Great Value ${q} $`)
+      : [];
   const secondaryDomainQueries = officialDomains
     .slice(1)
     .map((dom) => `site:${dom} ${nameOnlyTerm || primaryTerm} $`);
   const queries = Array.from(
     new Set(
       [
+        ...walmartCatalogQueries,
         `${primarySiteFilter} ${primaryTerm} $`,
         ...secondaryDomainQueries,
         nameOnlyTerm ? `${primarySiteFilter} ${nameOnlyTerm} $` : '',
@@ -780,7 +846,9 @@ async function searchSingleStoreItemViaCorsWeb(
           ? titleLinkMatch[1].replace(/\s+/g, ' ').trim().slice(0, 75)
           : `${store.shortName} Official Site`;
 
-        // Reject third-party delivery apps, site-wide promo banners ("Save $4.99 w/ Our Brands"), and non-product URLs
+        const candidatePrice = Number((Math.round(priceMatches[0] * 100) / 100).toFixed(2));
+
+        // Reject third-party delivery apps, site-wide promo banners ("Save $4.99 w/ Our Brands"), and non-matching package sizes
         if (
           !isStrictlyValidSearchSnippetPrice({
             blockText: block,
@@ -790,13 +858,12 @@ async function searchSingleStoreItemViaCorsWeb(
             itemUnit: item.unit,
             storeId: store.id,
             storeName: store.name,
+            candidatePrice,
           })
         ) {
           continue;
         }
 
-        const priceCents = Math.round(priceMatches[0] * 100);
-        const cleanPrice = Number((priceCents / 100).toFixed(2));
         const finalUrl = safeUrl || buildStoreItemSearchUrl(store.id, item.name, store.name);
         const domainLabel = websiteCfg
           ? websiteCfg.displayDomain
@@ -807,8 +874,8 @@ async function searchSingleStoreItemViaCorsWeb(
         return {
           storeId: store.id,
           match: {
-            price: cleanPrice,
-            loyaltyPrice: cleanPrice,
+            price: candidatePrice,
+            loyaltyPrice: candidatePrice,
             promoLabel: 'Official Site',
             sourceLabel: domainLabel,
             sourceUrl: finalUrl,
