@@ -34,6 +34,8 @@ import {
   Globe,
   WifiOff,
   ExternalLink,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   GROCERY_CATALOG,
@@ -191,6 +193,9 @@ export default function App() {
 
   // Shopping Strategy Mode: Best Overall (Single Store) vs Go Individually (Split Store)
   const [strategyMode, setStrategyMode] = useState<OptimizationMode>('best_overall');
+
+  // Mobile Collapsible Location & Store Controls Drawer (keeps cart above the fold on phones)
+  const [showMobileSetupControls, setShowMobileSetupControls] = useState<boolean>(false);
 
   // Pricing Options: Loyalty cards (ValuCard / MVP), Store Brand Equivalents, Include Gas Trip Cost
   const [useLoyaltyCards, setUseLoyaltyCards] = useState<boolean>(true);
@@ -2923,9 +2928,9 @@ export default function App() {
   const checkedCount = cart.filter((c) => c.checked).length;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAFAFA] text-slate-900 pb-20 md:pb-0">
+    <div className="min-h-screen flex flex-col bg-[#FAFAFA] text-slate-900 pb-24 md:pb-0">
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-3.5 sm:px-6 py-2.5 sm:py-3.5">
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 px-3.5 sm:px-6 py-2 sm:py-3.5">
         <div className="max-w-[1360px] mx-auto flex items-center justify-between gap-3 sm:gap-8">
           {/* Zone 1: Single text element wordmark */}
           <a
@@ -3026,7 +3031,7 @@ export default function App() {
               type="button"
               disabled={isRefreshingPrices}
               onClick={() => void handleRefreshAllCartPrices(false)}
-              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 min-h-[40px] sm:min-h-0 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 active:scale-[0.98] cursor-pointer ${
                 dataMode === 'online'
                   ? 'text-white bg-slate-900 hover:bg-slate-800 border-slate-900'
                   : 'text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-emerald-300'
@@ -3059,17 +3064,18 @@ export default function App() {
               type="button"
               disabled={isScanningTagA}
               onClick={() => startLiveCameraScan({ mode: 'slot', slot: 'A' })}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label="Scan grocery shelf tag"
+              className="inline-flex items-center justify-center gap-1.5 min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 px-2.5 sm:px-3 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 active:scale-[0.98] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               title="Open live camera to scan a grocery shelf tag and normalize $/oz or $/fl oz"
             >
               {isScanningTagA ? (
                 <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <Loader2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 animate-spin" />
                   <span className="hidden sm:inline">Scanning Tag...</span>
                 </>
               ) : (
                 <>
-                  <Camera className="w-3.5 h-3.5" />
+                  <Camera className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                   <span className="hidden sm:inline">Scan Tag</span>
                 </>
               )}
@@ -3096,35 +3102,65 @@ export default function App() {
             </button>
           </div>
         </div>
-        {(isRefreshingPrices || fetchingItemId || priceStatusMessage) && (
-          <div
-            className={`border-t px-3.5 sm:px-6 py-1.5 ${
-              priceStatusMessage && /failed|error|timed out|unable|unexpected|no exact published/i.test(priceStatusMessage) && !isRefreshingPrices && !fetchingItemId
-                ? 'bg-amber-50 border-amber-200 text-amber-950'
-                : 'bg-emerald-50 border-emerald-200 text-emerald-950'
-            }`}
-          >
-            <div className="max-w-[1360px] mx-auto flex items-center justify-between gap-2 text-xs font-medium">
-              <div className="flex items-center gap-2 min-w-0">
+      </header>
+
+      {/* Single Non-Truncating Online Price Status & Verified Web Sources Strip */}
+      {(isRefreshingPrices ||
+        fetchingItemId ||
+        priceStatusMessage ||
+        (dataMode === 'online' && onlineSources.length > 0)) && (
+        <div
+          className={`border-b px-3.5 sm:px-6 py-2 ${
+            priceStatusMessage &&
+            /failed|error|timed out|unable|unexpected|no exact published/i.test(
+              priceStatusMessage
+            ) &&
+            !isRefreshingPrices &&
+            !fetchingItemId
+              ? 'bg-amber-50 border-amber-200 text-amber-950'
+              : 'bg-emerald-50/90 border-emerald-200 text-emerald-950'
+          }`}
+        >
+          <div className="max-w-[1360px] mx-auto space-y-2">
+            <div className="flex items-start sm:items-center justify-between gap-2 text-xs font-medium">
+              <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
                 {isRefreshingPrices || fetchingItemId ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700 shrink-0" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700 shrink-0 mt-0.5 sm:mt-0" />
                 ) : (
-                  <Globe className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  <Globe className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5 sm:mt-0" />
                 )}
-                <span className="truncate">
-                  {priceStatusMessage || 'Searching live online prices...'}
+                <span className="leading-snug break-words">
+                  {priceStatusMessage ||
+                    (isRefreshingPrices || fetchingItemId
+                      ? 'Searching live online prices...'
+                      : `Verified online price sources active (${onlineSources.length})`)}
                 </span>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                {!isRefreshingPrices &&
+                  !fetchingItemId &&
+                  dataMode === 'online' &&
+                  onlineSources.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowOnlineSources((v) => !v)}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-white border border-emerald-300 rounded-md hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
+                    >
+                      {showOnlineSources
+                        ? `Hide (${onlineSources.length})`
+                        : `Sources (${onlineSources.length})`}
+                    </button>
+                  )}
                 {!isRefreshingPrices &&
                   !fetchingItemId &&
                   dataMode === 'offline' && (
                     <button
                       type="button"
                       onClick={() => void handleRefreshAllCartPrices(true)}
-                      className="px-2 py-0.5 text-[11px] font-semibold bg-emerald-700 text-white rounded hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
+                      className="px-2.5 py-1 text-[11px] font-semibold bg-emerald-700 text-white rounded-md hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
                     >
-                      Switch to Online & Fetch
+                      Go Online & Fetch
                     </button>
                   )}
                 {!isRefreshingPrices &&
@@ -3135,298 +3171,332 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => void handleRefreshAllCartPrices(true)}
-                      className="px-2 py-0.5 text-[11px] font-semibold bg-amber-900 text-white rounded hover:bg-amber-800 cursor-pointer"
+                      className="px-2.5 py-1 text-[11px] font-semibold bg-amber-900 text-white rounded-md hover:bg-amber-800 cursor-pointer whitespace-nowrap"
                     >
                       Retry
                     </button>
                   )}
-                {!isRefreshingPrices && !fetchingItemId && (
+                {!isRefreshingPrices && !fetchingItemId && priceStatusMessage && (
                   <button
                     type="button"
                     onClick={() => setPriceStatusMessage(null)}
                     aria-label="Dismiss status banner"
-                    className="p-0.5 text-slate-500 hover:text-slate-900 cursor-pointer"
+                    className="w-7 h-7 flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-md cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
                 )}
               </div>
             </div>
+
+            {dataMode === 'online' && showOnlineSources && onlineSources.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-emerald-200/70">
+                {lastOnlineSyncAt && (
+                  <span className="text-[11px] font-mono text-slate-500 mr-1">
+                    Updated{' '}
+                    {new Date(lastOnlineSyncAt).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                )}
+                {onlineSources.map((src) => (
+                  <a
+                    key={src.uri}
+                    href={src.uri}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white hover:bg-emerald-50 hover:text-emerald-900 border border-slate-200 hover:border-emerald-300 rounded-md transition-colors max-w-[240px]"
+                  >
+                    <span className="truncate">{src.title}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0 text-slate-400" />
+                  </a>
+                ))}
+              </div>
+            )}
           </div>
-        )}
-      </header>
+        </div>
+      )}
 
       {/* ZIP Code & Shopping Mode Control Strip */}
-      <section className="bg-white border-b border-slate-200 px-3.5 sm:px-6 py-3.5 sm:py-5">
-        <div className="max-w-[1360px] mx-auto space-y-3.5 sm:space-y-5">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 sm:gap-6">
-            {/* Left: Headline & Local Store Context */}
-            <div className="space-y-1">
-              <div className="text-xs text-slate-500 flex flex-wrap items-center gap-2">
-                <span className="font-medium text-slate-800">
-                  {currentRegion.city}, {currentRegion.state}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>ZIP {currentRegion.zip}</span>
-                <span aria-hidden="true">·</span>
-                <span>{currentRegion.regionLabel}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono">
-                  Avg Fuel ${currentRegion.gasPricePerGallon.toFixed(2)}/gal
+      <section className="bg-white border-b border-slate-200 px-3.5 sm:px-6 py-2.5 sm:py-5">
+        <div className="max-w-[1360px] mx-auto space-y-2.5 sm:space-y-5">
+          {/* Compact 1-Row Mobile Location, Mode & Setup Toggle Bar (Keeps Cart Above the Fold) */}
+          <div className="md:hidden flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-slate-900 truncate flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <span className="truncate">
+                  {currentRegion.city}, {currentRegion.state} {currentRegion.zip}
                 </span>
               </div>
-              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 text-balance">
-                {activeStoreIds.map((id) => getStoreMeta(id).shortName).join(' vs. ')} Price Optimizer
-              </h1>
-            </div>
-
-            {/* Right: ZIP Code Switcher + Preset ZIPs */}
-            <div className="flex flex-col items-start lg:items-end gap-2">
-              <div className="flex flex-wrap items-center gap-3">
-                <form onSubmit={handleZipSubmit} className="flex items-center gap-2">
-                  <div className="relative">
-                    <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      pattern="[0-9]*"
-                      maxLength={5}
-                      value={zipInput}
-                      onChange={(e) => {
-                        const val = e.target.value.replace(/\D/g, '').slice(0, 5);
-                        setZipInput(val);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          lookupAndResolveZip(zipInput, false);
-                        }
-                      }}
-                      placeholder="Enter 5-digit ZIP"
-                      aria-label="ZIP Code"
-                      className="w-36 pl-9 pr-3 py-2 text-sm font-mono bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => lookupAndResolveZip(zipInput, false)}
-                    disabled={isLookingUpStores}
-                    className="px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 active:bg-emerald-900 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {isLookingUpStores ? 'Updating...' : 'Update ZIP'}
-                  </button>
-                </form>
-
-                <div className="flex items-center gap-1.5 overflow-x-auto">
-                  {Object.values(PRESET_ZIP_REGIONS).map((reg) => (
-                    <button
-                      key={reg.zip}
-                      type="button"
-                      onClick={() => {
-                        setZipCode(reg.zip);
-                        setZipInput(reg.zip);
-                        setZipStatusMessage(
-                          `Active: ZIP ${reg.zip} · ${reg.city}, ${reg.state} (${(
-                            reg.branches.food_city.taxRate * 100
-                          ).toFixed(1)}% Food Tax)`
-                        );
-                      }}
-                      className={`px-2.5 py-1.5 text-xs font-mono rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                        zipCode === reg.zip
-                          ? 'bg-slate-900 text-white font-semibold'
-                          : 'bg-slate-100 text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {reg.zip} {reg.city}
-                    </button>
-                  ))}
-                </div>
+              <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                {activeStoreIds.map((id) => getStoreMeta(id).shortName).join(' · ')} · Fuel $
+                {currentRegion.gasPricePerGallon.toFixed(2)}/gal
               </div>
-
-              {zipStatusMessage && (
-                <div className="text-xs font-medium text-emerald-800 flex items-center gap-1.5">
-                  <Check className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>{zipStatusMessage}</span>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Active Store Filter & Store Manager Strip */}
-          <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs font-semibold text-slate-700 mr-1 flex items-center gap-1.5">
-                <Store className="w-3.5 h-3.5 text-emerald-700" />
-                <span>Select Stores ({activeStoreIds.length}/{allStoreList.length}):</span>
-              </span>
-
-              {allStoreList.map((st) => {
-                const isSelected = activeStoreIds.includes(st.id);
-                return (
-                  <button
-                    key={st.id}
-                    type="button"
-                    onClick={() => toggleStoreSelection(st.id)}
-                    title={`Click to ${isSelected ? 'exclude' : 'include'} ${st.name} in price comparisons`}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      isSelected
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300 hover:text-slate-900'
-                    }`}
-                  >
-                    {isSelected ? (
-                      <CheckSquare className="w-3.5 h-3.5 text-emerald-400" />
-                    ) : (
-                      <Square className="w-3.5 h-3.5 text-slate-400" />
-                    )}
-                    <span>{st.shortName}</span>
-                  </button>
-                );
-              })}
-
-              {activeStoreIds.length < allStoreList.length && (
-                <button
-                  type="button"
-                  onClick={selectAllAvailableStores}
-                  className="px-2.5 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Select All ({allStoreList.length})
-                </button>
-              )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {/* Online Mode vs. Offline Mode Pricing Switcher */}
-              <div
-                className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-lg"
-                role="group"
-                aria-label="Pricing Data Mode"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDataMode('online');
-                    setPriceStatusMessage(
-                      isDeviceOnline
-                        ? 'Online Mode active — click "Fetch Online Prices" to look up live web prices for your active stores.'
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = dataMode === 'online' ? 'offline' : 'online';
+                  setDataMode(next);
+                  setPriceStatusMessage(
+                    next === 'online'
+                      ? isDeviceOnline
+                        ? 'Online Mode active — tap "Fetch Online Prices" to look up live web prices.'
                         : 'Online Mode selected (waiting for internet connection).'
-                    );
-                  }}
-                  title="Online Mode: Look up live published grocery prices and weekly ads from online sources"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                    dataMode === 'online'
-                      ? 'bg-emerald-700 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Globe className="w-3.5 h-3.5" />
-                  <span>Online Mode</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDataMode('offline');
-                    setPriceStatusMessage(
-                      'Offline Mode active — using strictly your local manual & scanned prices.'
-                    );
-                  }}
-                  title="Offline Mode: Use only locally saved manual and scanned prices with zero web lookups"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                    dataMode === 'offline'
-                      ? 'bg-slate-900 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <WifiOff className="w-3.5 h-3.5" />
-                  <span>Offline Mode</span>
-                </button>
-              </div>
+                      : 'Offline Mode active — using strictly your local manual & scanned prices.'
+                  );
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 min-h-[38px] text-[11px] font-semibold rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                  dataMode === 'online'
+                    ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                    : 'bg-slate-100 text-slate-700 border-slate-300'
+                }`}
+                aria-label="Toggle Online or Offline Mode"
+              >
+                {dataMode === 'online' ? (
+                  <>
+                    <Globe className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>Online</span>
+                  </>
+                ) : (
+                  <>
+                    <WifiOff className="w-3.5 h-3.5 text-slate-600" />
+                    <span>Offline</span>
+                  </>
+                )}
+              </button>
 
               <button
                 type="button"
-                onClick={() => setShowStoreManager((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  showStoreManager
-                    ? 'bg-emerald-700 text-white border-emerald-700'
-                    : 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                onClick={() => setShowMobileSetupControls((v) => !v)}
+                aria-expanded={showMobileSetupControls || showStoreManager}
+                className={`inline-flex items-center gap-1 px-2.5 min-h-[38px] text-[11px] font-semibold rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                  showMobileSetupControls || showStoreManager
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-50 text-slate-800 border-slate-300'
                 }`}
               >
                 <Settings2 className="w-3.5 h-3.5" />
-                <span>
-                  {showStoreManager ? 'Close Store Manager' : '+ Store Manager (Add / Select Stores)'}
-                </span>
+                <span>ZIP & Stores</span>
+                {showMobileSetupControls || showStoreManager ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
               </button>
             </div>
           </div>
 
-          {/* Top-of-Screen Online Price Sync Status & Verified Web Sources Bar */}
-          {(isRefreshingPrices || priceStatusMessage || (dataMode === 'online' && onlineSources.length > 0)) && (
-            <div className="pt-3 border-t border-slate-100 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 min-w-0">
-                  {isRefreshingPrices ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700 shrink-0" />
-                  ) : (
-                    <Globe className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                  )}
+          {/* Expandable on Mobile / Always Expanded on Desktop: Headline, ZIP Switcher, Store Selection & Mode */}
+          <div
+            className={`${
+              showMobileSetupControls || showStoreManager ? 'block' : 'hidden'
+            } md:block space-y-3.5 sm:space-y-5 pt-2.5 md:pt-0 border-t md:border-t-0 border-slate-100`}
+          >
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 sm:gap-6">
+              {/* Left: Headline & Local Store Context */}
+              <div className="space-y-1">
+                <div className="text-xs text-slate-500 flex flex-wrap items-center gap-2">
                   <span className="font-medium text-slate-800">
-                    {priceStatusMessage ||
-                      `Verified online price sources active (${onlineSources.length})`}
+                    {currentRegion.city}, {currentRegion.state}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>ZIP {currentRegion.zip}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{currentRegion.regionLabel}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono">
+                    Avg Fuel ${currentRegion.gasPricePerGallon.toFixed(2)}/gal
                   </span>
                 </div>
-
-                <div className="flex items-center gap-3 shrink-0">
-                  {dataMode === 'online' && onlineSources.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowOnlineSources((v) => !v)}
-                      className="text-xs font-semibold text-emerald-700 hover:text-emerald-900 cursor-pointer"
-                    >
-                      {showOnlineSources
-                        ? `Hide Sources (${onlineSources.length})`
-                        : `View Sources (${onlineSources.length})`}
-                    </button>
-                  )}
-                  {priceStatusMessage && !isRefreshingPrices && (
-                    <button
-                      type="button"
-                      onClick={() => setPriceStatusMessage(null)}
-                      aria-label="Dismiss price status message"
-                      className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
+                <h1 className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 text-balance">
+                  {activeStoreIds.map((id) => getStoreMeta(id).shortName).join(' vs. ')} Price Optimizer
+                </h1>
               </div>
 
-              {dataMode === 'online' && showOnlineSources && onlineSources.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {lastOnlineSyncAt && (
-                    <span className="text-[11px] font-mono text-slate-400 mr-1">
-                      Updated{' '}
-                      {new Date(lastOnlineSyncAt).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </span>
-                  )}
-                  {onlineSources.map((src) => (
-                    <a
-                      key={src.uri}
-                      href={src.uri}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-emerald-50 hover:text-emerald-900 border border-slate-200 hover:border-emerald-300 rounded-md transition-colors max-w-[260px]"
+              {/* Right: ZIP Code Switcher + Preset ZIPs */}
+              <div className="flex flex-col items-start lg:items-end gap-2">
+                <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 w-full sm:w-auto">
+                  <form onSubmit={handleZipSubmit} className="flex items-center gap-2 w-full sm:w-auto">
+                    <div className="relative flex-1 sm:flex-none">
+                      <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={5}
+                        value={zipInput}
+                        onChange={(e) => {
+                          const val = e.target.value.replace(/\D/g, '').slice(0, 5);
+                          setZipInput(val);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            lookupAndResolveZip(zipInput, false);
+                          }
+                        }}
+                        placeholder="Enter 5-digit ZIP"
+                        aria-label="ZIP Code"
+                        className="w-full sm:w-36 pl-9 pr-3 py-2 text-base sm:text-sm font-mono bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => lookupAndResolveZip(zipInput, false)}
+                      disabled={isLookingUpStores}
+                      className="px-3.5 min-h-[42px] sm:min-h-0 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 active:bg-emerald-900 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      <span className="truncate">{src.title}</span>
-                      <ExternalLink className="w-3 h-3 shrink-0 text-slate-400" />
-                    </a>
-                  ))}
+                      {isLookingUpStores ? 'Updating...' : 'Update ZIP'}
+                    </button>
+                  </form>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {Object.values(PRESET_ZIP_REGIONS).map((reg) => (
+                      <button
+                        key={reg.zip}
+                        type="button"
+                        onClick={() => {
+                          setZipCode(reg.zip);
+                          setZipInput(reg.zip);
+                          setZipStatusMessage(
+                            `Active: ZIP ${reg.zip} · ${reg.city}, ${reg.state} (${(
+                              reg.branches.food_city.taxRate * 100
+                            ).toFixed(1)}% Food Tax)`
+                          );
+                        }}
+                        className={`px-2.5 py-1.5 text-xs font-mono rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          zipCode === reg.zip
+                            ? 'bg-slate-900 text-white font-semibold'
+                            : 'bg-slate-100 text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {reg.zip} {reg.city}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              )}
+
+                {zipStatusMessage && (
+                  <div className="text-xs font-medium text-emerald-800 flex items-center gap-1.5">
+                    <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    <span>{zipStatusMessage}</span>
+                  </div>
+                )}
+              </div>
             </div>
-          )}
+
+            {/* Active Store Filter & Store Manager Strip */}
+            <div className="pt-3.5 sm:pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-semibold text-slate-700 mr-1 flex items-center gap-1.5">
+                  <Store className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Select Stores ({activeStoreIds.length}/{allStoreList.length}):</span>
+                </span>
+
+                {allStoreList.map((st) => {
+                  const isSelected = activeStoreIds.includes(st.id);
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => toggleStoreSelection(st.id)}
+                      title={`Click to ${isSelected ? 'exclude' : 'include'} ${st.name} in price comparisons`}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        isSelected
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300 hover:text-slate-900'
+                      }`}
+                    >
+                      {isSelected ? (
+                        <CheckSquare className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Square className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                      <span>{st.shortName}</span>
+                    </button>
+                  );
+                })}
+
+                {activeStoreIds.length < allStoreList.length && (
+                  <button
+                    type="button"
+                    onClick={selectAllAvailableStores}
+                    className="px-2.5 py-1.5 sm:py-1 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Select All ({allStoreList.length})
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {/* Online Mode vs. Offline Mode Pricing Switcher */}
+                <div
+                  className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-lg"
+                  role="group"
+                  aria-label="Pricing Data Mode"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDataMode('online');
+                      setPriceStatusMessage(
+                        isDeviceOnline
+                          ? 'Online Mode active — click "Fetch Online Prices" to look up live web prices for your active stores.'
+                          : 'Online Mode selected (waiting for internet connection).'
+                      );
+                    }}
+                    title="Online Mode: Look up live published grocery prices and weekly ads from online sources"
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      dataMode === 'online'
+                        ? 'bg-emerald-700 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>Online Mode</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDataMode('offline');
+                      setPriceStatusMessage(
+                        'Offline Mode active — using strictly your local manual & scanned prices.'
+                      );
+                    }}
+                    title="Offline Mode: Use only locally saved manual and scanned prices with zero web lookups"
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      dataMode === 'offline'
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <WifiOff className="w-3.5 h-3.5" />
+                    <span>Offline Mode</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowStoreManager((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 sm:py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    showStoreManager
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                  }`}
+                >
+                  <Settings2 className="w-3.5 h-3.5" />
+                  <span>
+                    {showStoreManager ? 'Close Store Manager' : '+ Store Manager'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
 
           {/* Collapsible Store Manager Panel: Select Active Stores, 1-Click Add Regional Chains, or Create Custom Store */}
           {showStoreManager && (
@@ -3698,14 +3768,14 @@ export default function App() {
             </div>
           )}
 
-          {/* Strategy Mode Selector Bar + Pricing Toggles */}
-          <div className="pt-3.5 sm:pt-4 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4">
+          {/* Strategy Mode Selector Bar + Non-Clipping Pricing Toggles */}
+          <div className="pt-2.5 sm:pt-4 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 sm:gap-4">
             {/* Primary Mode Toggle: Best Overall vs Go Individually */}
             <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 sm:gap-2 p-1 bg-slate-100 rounded-xl w-full sm:w-fit">
               <button
                 type="button"
                 onClick={() => setStrategyMode('best_overall')}
-                className={`inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 min-h-[42px] sm:min-h-0 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   strategyMode === 'best_overall'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -3721,7 +3791,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setStrategyMode('go_individually')}
-                className={`inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 min-h-[42px] sm:min-h-0 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   strategyMode === 'go_individually'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -3735,105 +3805,59 @@ export default function App() {
               </button>
             </div>
 
-            {/* Pricing Filters (Loyalty, Store Brand, Fuel) */}
-            <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap">
+            {/* Pricing Filters (3-Column Grid on Mobile — Zero Clipping, Flex Wrap on Desktop) */}
+            <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => setUseLoyaltyCards((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 min-h-[38px] sm:min-h-0 py-1.5 text-[11px] sm:text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   useLoyaltyCards
                     ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
                     : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
                 }`}
               >
-                <Tag className="w-3.5 h-3.5" />
-                <span>ValuCard & MVP Loyalty Deals: {useLoyaltyCards ? 'On' : 'Off'}</span>
+                <Tag className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                <span className="sm:hidden">Loyalty: {useLoyaltyCards ? 'On' : 'Off'}</span>
+                <span className="hidden sm:inline">
+                  ValuCard & MVP Loyalty Deals: {useLoyaltyCards ? 'On' : 'Off'}
+                </span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setUseStoreBrands((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 min-h-[38px] sm:min-h-0 py-1.5 text-[11px] sm:text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   useStoreBrands
                     ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
                     : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
                 }`}
               >
-                <ShoppingBag className="w-3.5 h-3.5" />
-                <span>Store Brands (Great Value / Crav’n / FL): {useStoreBrands ? 'On' : 'Off'}</span>
+                <ShoppingBag className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                <span className="sm:hidden">Brands: {useStoreBrands ? 'On' : 'Off'}</span>
+                <span className="hidden sm:inline">
+                  Store Brands (Great Value / Crav’n / FL): {useStoreBrands ? 'On' : 'Off'}
+                </span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setIncludeGasEstimate((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 min-h-[38px] sm:min-h-0 py-1.5 text-[11px] sm:text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   includeGasEstimate
                     ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
                     : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
                 }`}
               >
-                <Fuel className="w-3.5 h-3.5" />
-                <span>Factor Driving Fuel Cost: {includeGasEstimate ? 'On' : 'Off'}</span>
+                <Fuel className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                <span className="sm:hidden">Fuel: {includeGasEstimate ? 'On' : 'Off'}</span>
+                <span className="hidden sm:inline">
+                  Factor Driving Fuel Cost: {includeGasEstimate ? 'On' : 'Off'}
+                </span>
               </button>
             </div>
           </div>
         </div>
       </section>
-
-      {/* Mobile Navigation Bar */}
-      <div className="md:hidden bg-white border-b border-slate-200 px-4 py-2 flex items-center gap-2 overflow-x-auto">
-        {(
-          [
-            { id: 'comparator', label: `My List (${cart.length})` },
-            { id: 'shopping_lists', label: 'Lists Manager' },
-            { id: 'recipes_receipts', label: 'Recipes & Receipts' },
-            { id: 'catalog', label: 'Aisle Catalog' },
-            { id: 'visualizer', label: '1K/2K/4K Studio' },
-            { id: 'advisor', label: 'Gemini Chat' },
-            { id: 'guide_changelog', label: 'Guide & Changelog' },
-          ] as Array<{ id: ActiveSection; label: string }>
-        ).map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => setActiveSection(tab.id)}
-            className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 ${
-              activeSection === tab.id
-                ? 'bg-slate-900 text-white'
-                : 'bg-slate-100 text-slate-600'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
-
-        <button
-          type="button"
-          onClick={() => setShowStoreManager((v) => !v)}
-          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 border border-slate-300 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Settings2 className="w-3.5 h-3.5 text-emerald-700" />
-          <span>Stores ({activeStoreIds.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => openRecipeReceiptStudio('recipes', 'recipe')}
-          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-300 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <BookOpen className="w-3.5 h-3.5 text-emerald-700" />
-          <span>Scan Recipe</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => openRecipeReceiptStudio('receipts', 'receipt')}
-          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-300 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Receipt className="w-3.5 h-3.5 text-emerald-700" />
-          <span>Scan Receipt</span>
-        </button>
-      </div>
 
       {/* Main Content Container */}
       <main className="flex-1 max-w-[1360px] w-full mx-auto px-3.5 sm:px-6 py-4 sm:py-8 space-y-4 sm:space-y-6">
@@ -4095,7 +4119,7 @@ export default function App() {
                       onChange={(e) => setNewItemName(e.target.value)}
                       placeholder="Item name (e.g., Almond Milk, Bacon, Apples)..."
                       aria-label="Grocery item name"
-                      className="w-full pl-9 pr-3 py-2.5 sm:py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-600"
+                      className="w-full pl-9 pr-3 py-2.5 sm:py-2 text-base sm:text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-600"
                     />
                   </div>
 
@@ -4108,7 +4132,7 @@ export default function App() {
                       onChange={(e) => setNewItemQty(Math.max(1, parseInt(e.target.value, 10) || 1))}
                       aria-label="Quantity"
                       placeholder="Qty"
-                      className="w-full px-3 py-2.5 sm:py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-600"
+                      className="w-full px-3 py-2.5 sm:py-2 text-base sm:text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-600"
                     />
                   </div>
 
@@ -4119,7 +4143,7 @@ export default function App() {
                       onChange={(e) => setNewItemUnit(e.target.value)}
                       aria-label="Unit or package size"
                       placeholder="Size (e.g. 16 oz)"
-                      className="w-full px-3 py-2.5 sm:py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-600"
+                      className="w-full px-3 py-2.5 sm:py-2 text-base sm:text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-600"
                     />
                   </div>
 
@@ -4127,7 +4151,7 @@ export default function App() {
                     <button
                       type="submit"
                       disabled={isAddingItem || !newItemName.trim()}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 h-full cursor-pointer"
+                      className="w-full min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 active:scale-[0.99] rounded-lg transition-all whitespace-nowrap shrink-0 h-full cursor-pointer"
                     >
                       {isAddingItem ? (
                         <>
@@ -5139,7 +5163,7 @@ export default function App() {
                                     onChange={(e) =>
                                       setEditForm((f) => ({ ...f, name: e.target.value }))
                                     }
-                                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                                    className="w-full px-3 py-2 text-base sm:text-xs bg-white border border-slate-300 rounded-lg"
                                   />
                                 </div>
                                 <div>
@@ -5152,7 +5176,7 @@ export default function App() {
                                     onChange={(e) =>
                                       setEditForm((f) => ({ ...f, unit: e.target.value }))
                                     }
-                                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                                    className="w-full px-3 py-2 text-base sm:text-xs bg-white border border-slate-300 rounded-lg"
                                   />
                                 </div>
                                 <div>
@@ -5170,12 +5194,16 @@ export default function App() {
                                         qty: Math.max(1, parseInt(e.target.value, 10) || 1),
                                       }))
                                     }
-                                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                                    className="w-full px-3 py-2 text-base sm:text-xs font-mono bg-white border border-slate-300 rounded-lg"
                                   />
                                 </div>
                               </div>
 
-                              <div className="grid grid-cols-3 gap-2">
+                              <div
+                                className={`grid ${
+                                  activeStoreIds.length > 3 ? 'grid-cols-2' : 'grid-cols-3'
+                                } gap-2`}
+                              >
                                 {activeStoreIds.map((sId) => {
                                   const stMeta = getStoreMeta(sId);
                                   return (
@@ -5197,7 +5225,7 @@ export default function App() {
                                             },
                                           }))
                                         }
-                                        className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                                        className="w-full px-2.5 py-2 text-base sm:text-xs font-mono bg-white border border-slate-300 rounded-lg"
                                       />
                                     </div>
                                   );
@@ -5208,7 +5236,7 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => saveEditedRow(item.id)}
-                                  className="w-full py-2.5 px-4 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg inline-flex items-center justify-center gap-1.5"
+                                  className="w-full min-h-[44px] py-2.5 px-4 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg inline-flex items-center justify-center gap-1.5"
                                 >
                                   <Check className="w-4 h-4" />
                                   <span>Save Item Changes</span>
@@ -5234,12 +5262,12 @@ export default function App() {
                                   aria-label={`Mark ${item.name} as ${
                                     checked ? 'incomplete' : 'complete'
                                   }`}
-                                  className="w-8 h-8 rounded-lg border border-slate-200 flex items-center justify-center text-slate-500 hover:text-emerald-700 shrink-0 mt-0.5"
+                                  className="w-10 h-10 rounded-lg border border-slate-200 flex items-center justify-center text-slate-500 hover:text-emerald-700 active:bg-slate-100 shrink-0"
                                 >
                                   {checked ? (
-                                    <CheckSquare className="w-4 h-4 text-emerald-700" />
+                                    <CheckSquare className="w-5 h-5 text-emerald-700" />
                                   ) : (
-                                    <Square className="w-4 h-4" />
+                                    <Square className="w-5 h-5" />
                                   )}
                                 </button>
 
@@ -5301,10 +5329,17 @@ export default function App() {
                             </div>
 
                             {/* Store Prices Grid (2-Tap Inline Quick Edit Price per Store) */}
-                            <div className="grid grid-cols-3 gap-1.5 text-xs font-mono">
+                            <div
+                              className={`grid ${
+                                activeStoreIds.length > 3 ? 'grid-cols-2' : 'grid-cols-3'
+                              } gap-1.5 text-xs font-mono`}
+                            >
                               {activeStoreIds.map((sId) => {
                                 const unitP = pricesByStore[sId] || 0;
                                 const hasPrice = toCents(unitP) > 0;
+                                const isOnlinePrice =
+                                  hasPrice &&
+                                  getStorePricingEntry(item, sId).sourceType === 'online';
                                 const totalP = fromCents(calcLineTotalCents(unitP, qty));
                                 const isLowest = hasPrice && cheapestAutoStore === sId;
                                 const isQuickEditing =
@@ -5315,7 +5350,7 @@ export default function App() {
                                   return (
                                     <div
                                       key={sId}
-                                      className="p-1.5 rounded-lg border-2 border-emerald-600 bg-white shadow-sm flex flex-col gap-1"
+                                      className="p-2 rounded-lg border-2 border-emerald-600 bg-white shadow-sm flex flex-col gap-1.5"
                                     >
                                       <div className="font-sans text-[10px] font-semibold text-emerald-800 truncate">
                                         {getStoreMeta(sId).shortName} $/ea
@@ -5323,6 +5358,7 @@ export default function App() {
                                       <div className="flex items-center gap-1">
                                         <input
                                           type="number"
+                                          inputMode="decimal"
                                           step="0.01"
                                           min="0"
                                           autoFocus
@@ -5346,7 +5382,7 @@ export default function App() {
                                             }
                                           }}
                                           placeholder="0.00"
-                                          className="w-full min-w-0 px-1.5 py-1 text-xs font-mono font-bold text-slate-900 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-emerald-600"
+                                          className="w-full min-w-0 px-1.5 py-1.5 text-base font-mono font-bold text-slate-900 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-emerald-600"
                                         />
                                         <button
                                           type="button"
@@ -5358,9 +5394,9 @@ export default function App() {
                                             )
                                           }
                                           title="Save exact price"
-                                          className="p-1 rounded bg-emerald-700 text-white hover:bg-emerald-800 shrink-0"
+                                          className="w-9 h-9 flex items-center justify-center rounded bg-emerald-700 text-white hover:bg-emerald-800 shrink-0"
                                         >
-                                          <Check className="w-3 h-3" />
+                                          <Check className="w-4 h-4" />
                                         </button>
                                       </div>
                                     </div>
@@ -5379,7 +5415,7 @@ export default function App() {
                                       })
                                     }
                                     title="Quick Edit Price: Tap to set exact store price"
-                                    className={`p-2 rounded-lg border text-left transition-colors ${
+                                    className={`p-2 min-h-[56px] rounded-lg border text-left transition-colors active:scale-[0.98] ${
                                       isLowest
                                         ? 'bg-emerald-50/70 border-emerald-300 text-emerald-950 font-semibold'
                                         : hasPrice
@@ -5387,10 +5423,12 @@ export default function App() {
                                         : 'bg-amber-50/40 border-dashed border-amber-300/80 text-slate-500'
                                     }`}
                                   >
-                                    <div className="font-sans text-[10px] text-slate-500 truncate flex items-center justify-between">
+                                    <div className="font-sans text-[10px] text-slate-500 truncate flex items-center justify-between gap-1">
                                       <span className="truncate">{getStoreMeta(sId).shortName}</span>
                                       {isLowest ? (
-                                        <span className="text-emerald-700 font-bold">Low</span>
+                                        <span className="text-emerald-700 font-bold shrink-0">Low</span>
+                                      ) : isOnlinePrice ? (
+                                        <span className="text-emerald-700 font-semibold shrink-0">Web</span>
                                       ) : (
                                         <Pencil className="w-2.5 h-2.5 text-slate-400 shrink-0" />
                                       )}
@@ -5421,25 +5459,25 @@ export default function App() {
 
                             {/* Bottom Bar: Thumb-Friendly Quantity Stepper + Store Override + Scan/Edit/Delete */}
                             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex items-center gap-1">
                                 <button
                                   type="button"
                                   onClick={() => updateQty(item.id, -1)}
                                   aria-label={`Decrease quantity of ${item.name}`}
-                                  className="w-8 h-8 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center text-slate-700 active:bg-slate-200"
+                                  className="w-10 h-10 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center text-slate-700 active:bg-slate-200"
                                 >
-                                  <Minus className="w-3.5 h-3.5" />
+                                  <Minus className="w-4 h-4" />
                                 </button>
-                                <span className="w-8 text-center font-mono text-xs font-bold text-slate-900">
+                                <span className="w-8 text-center font-mono text-sm font-bold text-slate-900">
                                   {qty}
                                 </span>
                                 <button
                                   type="button"
                                   onClick={() => updateQty(item.id, 1)}
                                   aria-label={`Increase quantity of ${item.name}`}
-                                  className="w-8 h-8 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center text-slate-700 active:bg-slate-200"
+                                  className="w-10 h-10 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center text-slate-700 active:bg-slate-200"
                                 >
-                                  <Plus className="w-3.5 h-3.5" />
+                                  <Plus className="w-4 h-4" />
                                 </button>
                               </div>
 
@@ -5453,7 +5491,7 @@ export default function App() {
                                     )
                                   }
                                   aria-label={`Select store for ${item.name}`}
-                                  className="text-xs font-medium bg-slate-100 border border-slate-200 rounded-lg px-2 py-1.5 text-slate-800"
+                                  className="min-h-[40px] text-xs font-medium bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800"
                                 >
                                   <option value="auto">
                                     Auto ({getStoreMeta(cheapestAutoStore).shortName})
@@ -5466,7 +5504,7 @@ export default function App() {
                                 </select>
                               )}
 
-                              <div className="flex items-center gap-1">
+                              <div className="flex items-center gap-1.5">
                                 {dataMode === 'online' && (
                                   <button
                                     type="button"
@@ -5476,7 +5514,7 @@ export default function App() {
                                     }
                                     onClick={() => void handleFetchSingleItemOnline(item)}
                                     title={`Look up live online prices for ${item.name}`}
-                                    className="px-2 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg inline-flex items-center gap-1 disabled:opacity-50"
+                                    className="px-2.5 min-h-[40px] text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg inline-flex items-center gap-1 disabled:opacity-50"
                                   >
                                     {fetchingItemId === item.id ? (
                                       <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700" />
@@ -5502,7 +5540,7 @@ export default function App() {
                                     });
                                     window.scrollTo({ top: 0, behavior: 'smooth' });
                                   }}
-                                  className="px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg inline-flex items-center gap-1"
+                                  className="px-2.5 min-h-[40px] text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg inline-flex items-center gap-1"
                                 >
                                   <Camera className="w-3.5 h-3.5" />
                                   <span>Tag</span>
@@ -5518,17 +5556,17 @@ export default function App() {
                                     })
                                   }
                                   aria-label={`Edit ${item.name}`}
-                                  className="p-2 text-slate-500 hover:text-slate-900 bg-slate-100 rounded-lg"
+                                  className="w-10 h-10 flex items-center justify-center text-slate-600 hover:text-slate-900 bg-slate-100 rounded-lg"
                                 >
-                                  <Pencil className="w-3.5 h-3.5" />
+                                  <Pencil className="w-4 h-4" />
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => removeItem(item.id)}
                                   aria-label={`Remove ${item.name}`}
-                                  className="p-2 text-slate-500 hover:text-red-600 bg-slate-100 rounded-lg"
+                                  className="w-10 h-10 flex items-center justify-center text-slate-600 hover:text-red-600 bg-slate-100 rounded-lg"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <Trash2 className="w-4 h-4" />
                                 </button>
                               </div>
                             </div>
@@ -6593,7 +6631,7 @@ export default function App() {
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Filter catalog items..."
-                    className="pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-600"
+                    className="pl-9 pr-3 py-2 text-base sm:text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-600"
                   />
                 </div>
                 <button
@@ -7050,10 +7088,17 @@ export default function App() {
               setShowShelfNormalizer(true);
               void startLiveCameraScan({ mode: 'slot', slot: 'A' });
             }}
-            onOpenStoreManager={() => setShowStoreManager(true)}
+            onOpenStoreManager={() => {
+              setShowMobileSetupControls(true);
+              setShowStoreManager(true);
+            }}
             onSortByCostImpact={() => {
               setActiveSection('comparator');
               setListSortBy('total_cost_impact');
+            }}
+            onFetchOnlinePrices={() => {
+              setActiveSection('comparator');
+              void handleRefreshAllCartPrices(true);
             }}
           />
         )}
@@ -7108,31 +7153,37 @@ export default function App() {
       {/* Fixed Mobile Bottom Thumb Navigation & Quick-Scan Bar */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-2 py-1.5 grid grid-cols-6 gap-1 shadow-lg"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] grid grid-cols-6 gap-1 shadow-lg"
       >
         <button
           type="button"
-          onClick={() => setActiveSection('comparator')}
-          className={`flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-semibold transition-colors ${
+          onClick={() => {
+            setActiveSection('comparator');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          className={`flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-semibold transition-colors active:scale-[0.97] ${
             activeSection === 'comparator'
               ? 'text-emerald-800 bg-emerald-50'
               : 'text-slate-600'
           }`}
         >
-          <ClipboardList className="w-4 h-4 mb-0.5" />
+          <ClipboardList className="w-[18px] h-[18px] mb-0.5" />
           <span className="truncate">List ({cart.length})</span>
         </button>
 
         <button
           type="button"
-          onClick={() => setActiveSection('shopping_lists')}
-          className={`flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-semibold transition-colors ${
+          onClick={() => {
+            setActiveSection('shopping_lists');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          className={`flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-semibold transition-colors active:scale-[0.97] ${
             activeSection === 'shopping_lists'
               ? 'text-emerald-800 bg-emerald-50'
               : 'text-slate-600'
           }`}
         >
-          <CheckSquare className="w-4 h-4 mb-0.5" />
+          <CheckSquare className="w-[18px] h-[18px] mb-0.5" />
           <span className="truncate">Lists</span>
         </button>
 
@@ -7143,48 +7194,57 @@ export default function App() {
             setShowShelfNormalizer(true);
             void startLiveCameraScan({ mode: 'slot', slot: 'A' });
           }}
-          className="flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-bold text-white bg-emerald-700 active:bg-emerald-800"
+          className="flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-bold text-white bg-emerald-700 active:bg-emerald-800 active:scale-[0.97]"
         >
-          <Camera className="w-4 h-4 mb-0.5" />
+          <Camera className="w-[18px] h-[18px] mb-0.5" />
           <span className="truncate">Scan Tag</span>
         </button>
 
         <button
           type="button"
-          onClick={() => openRecipeReceiptStudio('recipes')}
-          className={`flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-semibold transition-colors ${
+          onClick={() => {
+            openRecipeReceiptStudio('recipes');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          className={`flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-semibold transition-colors active:scale-[0.97] ${
             activeSection === 'recipes_receipts'
               ? 'text-emerald-800 bg-emerald-50'
               : 'text-slate-600'
           }`}
         >
-          <Receipt className="w-4 h-4 mb-0.5" />
+          <Receipt className="w-[18px] h-[18px] mb-0.5" />
           <span className="truncate">Receipts</span>
         </button>
 
         <button
           type="button"
-          onClick={() => setActiveSection('catalog')}
-          className={`flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-semibold transition-colors ${
+          onClick={() => {
+            setActiveSection('catalog');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          className={`flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-semibold transition-colors active:scale-[0.97] ${
             activeSection === 'catalog'
               ? 'text-emerald-800 bg-emerald-50'
               : 'text-slate-600'
           }`}
         >
-          <ShoppingBag className="w-4 h-4 mb-0.5" />
+          <ShoppingBag className="w-[18px] h-[18px] mb-0.5" />
           <span className="truncate">Catalog</span>
         </button>
 
         <button
           type="button"
-          onClick={() => setActiveSection('guide_changelog')}
-          className={`flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-semibold transition-colors ${
+          onClick={() => {
+            setActiveSection('guide_changelog');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          className={`flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-semibold transition-colors active:scale-[0.97] ${
             activeSection === 'guide_changelog'
               ? 'text-emerald-800 bg-emerald-50'
               : 'text-slate-600'
           }`}
         >
-          <BookOpen className="w-4 h-4 mb-0.5" />
+          <BookOpen className="w-[18px] h-[18px] mb-0.5" />
           <span className="truncate">Guide</span>
         </button>
       </nav>
