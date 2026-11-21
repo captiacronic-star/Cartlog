@@ -12,8 +12,9 @@ export default defineConfig(() => {
       },
     },
     server: {
-      // HMR is disabled in AI Studio to prevent WebSocket connection errors in middleware mode.
+      // HMR and WebSocket server are disabled in AI Studio to prevent WebSocket connection errors in middleware mode.
       hmr: false,
+      ws: false as const,
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
   };
