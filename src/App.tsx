@@ -2013,29 +2013,24 @@ export default function App() {
       };
     });
 
-    // Batch in groups of 8 items so live search grounding remains fast and accurate
-    const batchSize = 8;
+    // Batch in groups of 4 items so live search grounding stays fast, avoids timeouts, and populates rows progressively
+    const batchSize = 4;
+    const totalBatches = Math.ceil(targetItems.length / batchSize);
     let totalVerifiedMatches = 0;
-    const mergedResultsMap = new Map<
-      string,
-      Record<
-        string,
-        {
-          price: number;
-          loyaltyPrice: number;
-          promoLabel: string;
-          sourceLabel: string;
-          sourceUrl?: string;
-        }
-      >
-    >();
     const collectedSources: OnlineSourceCitation[] = [];
     const seenSourceUris = new Set<string>();
     let lastError: string | null = null;
     let latestFetchedAt = new Date().toISOString();
 
     for (let i = 0; i < targetItems.length; i += batchSize) {
+      const batchIndex = Math.floor(i / batchSize) + 1;
       const batch = targetItems.slice(i, i + batchSize);
+      if (totalBatches > 1) {
+        setPriceStatusMessage(
+          `Searching live online prices for ZIP ${currentRegion.zip} (batch ${batchIndex} of ${totalBatches})...`
+        );
+      }
+
       const res = await fetchOnlinePricesViaRouter(
         {
           zipCode: currentRegion.zip,
@@ -2059,8 +2054,21 @@ export default function App() {
       latestFetchedAt = res.data.fetchedAt || latestFetchedAt;
       totalVerifiedMatches += res.data.verifiedPriceCount;
 
+      const batchResultsMap = new Map<
+        string,
+        Record<
+          string,
+          {
+            price: number;
+            loyaltyPrice: number;
+            promoLabel: string;
+            sourceLabel: string;
+            sourceUrl?: string;
+          }
+        >
+      >();
       res.data.items.forEach((row) => {
-        mergedResultsMap.set(row.itemId, row.prices);
+        batchResultsMap.set(row.itemId, row.prices);
       });
 
       res.data.groundingSources.forEach((src) => {
@@ -2069,48 +2077,49 @@ export default function App() {
           collectedSources.push(src);
         }
       });
-    }
 
-    if (mergedResultsMap.size > 0) {
-      const applyOnlinePricesToItem = (item: GroceryCatalogItem): GroceryCatalogItem => {
-        const matchedStores = mergedResultsMap.get(item.id);
-        if (!matchedStores) return item;
-        const nextPrices: Record<string, StorePricingEntry> = { ...item.prices };
-        for (const [storeId, onlineMatch] of Object.entries(matchedStores)) {
-          const baseCents = toCents(onlineMatch.price);
-          if (baseCents <= 0) continue;
-          const loyaltyCents =
-            toCents(onlineMatch.loyaltyPrice) > 0 &&
-            toCents(onlineMatch.loyaltyPrice) <= baseCents
-              ? toCents(onlineMatch.loyaltyPrice)
-              : baseCents;
-          const existing = getStorePricingEntry(item, storeId);
-          nextPrices[storeId] = {
-            ...existing,
-            basePrice: fromCents(baseCents),
-            loyaltyPrice: fromCents(loyaltyCents),
-            storeBrandPrice: fromCents(loyaltyCents),
-            promoLabel: onlineMatch.promoLabel || 'Online Verified',
-            inStock: true,
-            sourceType: 'online',
-            sourceLabel: onlineMatch.sourceLabel,
-            sourceUrl: onlineMatch.sourceUrl,
-            verifiedAt: latestFetchedAt,
+      if (batchResultsMap.size > 0) {
+        const batchFetchedAt = latestFetchedAt;
+        const applyBatchToItem = (item: GroceryCatalogItem): GroceryCatalogItem => {
+          const matchedStores = batchResultsMap.get(item.id);
+          if (!matchedStores) return item;
+          const nextPrices: Record<string, StorePricingEntry> = { ...item.prices };
+          for (const [storeId, onlineMatch] of Object.entries(matchedStores)) {
+            const baseCents = toCents(onlineMatch.price);
+            if (baseCents <= 0) continue;
+            const loyaltyCents =
+              toCents(onlineMatch.loyaltyPrice) > 0 &&
+              toCents(onlineMatch.loyaltyPrice) <= baseCents
+                ? toCents(onlineMatch.loyaltyPrice)
+                : baseCents;
+            const existing = getStorePricingEntry(item, storeId);
+            nextPrices[storeId] = {
+              ...existing,
+              basePrice: fromCents(baseCents),
+              loyaltyPrice: fromCents(loyaltyCents),
+              storeBrandPrice: fromCents(loyaltyCents),
+              promoLabel: onlineMatch.promoLabel || 'Online Verified',
+              inStock: true,
+              sourceType: 'online',
+              sourceLabel: onlineMatch.sourceLabel,
+              sourceUrl: onlineMatch.sourceUrl,
+              verifiedAt: batchFetchedAt,
+            };
+          }
+          return {
+            ...item,
+            prices: nextPrices,
           };
-        }
-        return {
-          ...item,
-          prices: nextPrices,
         };
-      };
 
-      setCart((prev) =>
-        prev.map((entry) => ({
-          ...entry,
-          item: applyOnlinePricesToItem(entry.item),
-        }))
-      );
-      setCatalogItems((prev) => prev.map((catItem) => applyOnlinePricesToItem(catItem)));
+        setCart((prev) =>
+          prev.map((entry) => ({
+            ...entry,
+            item: applyBatchToItem(entry.item),
+          }))
+        );
+        setCatalogItems((prev) => prev.map((catItem) => applyBatchToItem(catItem)));
+      }
     }
 
     if (collectedSources.length > 0) {
@@ -2132,8 +2141,10 @@ export default function App() {
       setPriceStatusMessage(
         `Fetched ${totalVerifiedMatches} verified online store price${
           totalVerifiedMatches === 1 ? '' : 's'
-        } for ZIP ${currentRegion.zip} from ${collectedSources.length} web source${
-          collectedSources.length === 1 ? '' : 's'
+        } for ZIP ${currentRegion.zip}${
+          collectedSources.length > 0
+            ? ` from ${collectedSources.length} web source${collectedSources.length === 1 ? '' : 's'}`
+            : ''
         }. Unfound stores remain "No Price Set" ($0.00).`
       );
     } else if (lastError) {
@@ -2147,7 +2158,15 @@ export default function App() {
 
   // Fetch live online prices in Online Mode, or sync verified localStorage catalog prices in Offline Mode
   const handleRefreshAllCartPrices = async () => {
-    if (cart.length === 0 || isRefreshingPrices) return;
+    if (isRefreshingPrices) return;
+    if (cart.length === 0) {
+      setPriceStatusMessage(
+        'Your grocery list is empty — add items first, then tap Fetch Online Prices.'
+      );
+      setActiveSection('comparator');
+      return;
+    }
+    setActiveSection('comparator');
     setIsRefreshingPrices(true);
 
     if (dataMode === 'online') {
@@ -2969,24 +2988,57 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Zone 3: Primary Action Buttons (Scan Shelf Tag + Scan Recipe + Scan Receipt) */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Zone 3: Primary Action Buttons (Fetch Online Prices + Scan Tag + Scan Recipe + Scan Receipt) */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={isRefreshingPrices || (dataMode === 'online' && !isDeviceOnline)}
+              onClick={handleRefreshAllCartPrices}
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer ${
+                dataMode === 'online'
+                  ? 'text-white bg-slate-900 hover:bg-slate-800 border-slate-900'
+                  : 'text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-emerald-300'
+              }`}
+              title={
+                dataMode === 'online'
+                  ? 'Search live online grocery sources & weekly ads for your cart items'
+                  : 'Sync cart with locally saved manual/scanned prices'
+              }
+            >
+              {isRefreshingPrices ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                  <span>{dataMode === 'online' ? 'Fetching...' : 'Syncing...'}</span>
+                </>
+              ) : dataMode === 'online' ? (
+                <>
+                  <Globe className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Fetch Online Prices</span>
+                </>
+              ) : (
+                <>
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Sync Local Prices</span>
+                </>
+              )}
+            </button>
+
             <button
               type="button"
               disabled={isScanningTagA}
               onClick={() => startLiveCameraScan({ mode: 'slot', slot: 'A' })}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               title="Open live camera to scan a grocery shelf tag and normalize $/oz or $/fl oz"
             >
               {isScanningTagA ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Scanning Tag...</span>
+                  <span className="hidden sm:inline">Scanning Tag...</span>
                 </>
               ) : (
                 <>
                   <Camera className="w-3.5 h-3.5" />
-                  <span>Scan Tag</span>
+                  <span className="hidden sm:inline">Scan Tag</span>
                 </>
               )}
             </button>
@@ -2994,7 +3046,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => openRecipeReceiptStudio('recipes', 'recipe')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               title="Scan a recipe into Recipe Manager and 1-click add ingredients to your list"
             >
               <BookOpen className="w-3.5 h-3.5 text-emerald-700" />
@@ -3004,7 +3056,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => openRecipeReceiptStudio('receipts', 'receipt')}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="hidden xl:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               title="Scan a store receipt to track prices and update store comparison totals"
             >
               <Receipt className="w-3.5 h-3.5 text-emerald-700" />
@@ -3216,6 +3268,75 @@ export default function App() {
               </button>
             </div>
           </div>
+
+          {/* Top-of-Screen Online Price Sync Status & Verified Web Sources Bar */}
+          {(isRefreshingPrices || priceStatusMessage || (dataMode === 'online' && onlineSources.length > 0)) && (
+            <div className="pt-3 border-t border-slate-100 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  {isRefreshingPrices ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700 shrink-0" />
+                  ) : (
+                    <Globe className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  )}
+                  <span className="font-medium text-slate-800">
+                    {priceStatusMessage ||
+                      `Verified online price sources active (${onlineSources.length})`}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-3 shrink-0">
+                  {dataMode === 'online' && onlineSources.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowOnlineSources((v) => !v)}
+                      className="text-xs font-semibold text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                    >
+                      {showOnlineSources
+                        ? `Hide Sources (${onlineSources.length})`
+                        : `View Sources (${onlineSources.length})`}
+                    </button>
+                  )}
+                  {priceStatusMessage && !isRefreshingPrices && (
+                    <button
+                      type="button"
+                      onClick={() => setPriceStatusMessage(null)}
+                      aria-label="Dismiss price status message"
+                      className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {dataMode === 'online' && showOnlineSources && onlineSources.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {lastOnlineSyncAt && (
+                    <span className="text-[11px] font-mono text-slate-400 mr-1">
+                      Updated{' '}
+                      {new Date(lastOnlineSyncAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                  )}
+                  {onlineSources.map((src) => (
+                    <a
+                      key={src.uri}
+                      href={src.uri}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-emerald-50 hover:text-emerald-900 border border-slate-200 hover:border-emerald-300 rounded-md transition-colors max-w-[260px]"
+                    >
+                      <span className="truncate">{src.title}</span>
+                      <ExternalLink className="w-3 h-3 shrink-0 text-slate-400" />
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Collapsible Store Manager Panel: Select Active Stores, 1-Click Add Regional Chains, or Create Custom Store */}
           {showStoreManager && (
@@ -4725,45 +4846,6 @@ export default function App() {
                           </>
                         )}
                       </button>
-
-                      {cart.length > 0 && (
-                        <button
-                          type="button"
-                          disabled={isRefreshingPrices || (dataMode === 'online' && !isDeviceOnline)}
-                          onClick={handleRefreshAllCartPrices}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer ${
-                            dataMode === 'online'
-                              ? 'text-white bg-slate-900 hover:bg-slate-800 border-slate-900'
-                              : 'text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
-                          }`}
-                          title={
-                            dataMode === 'online'
-                              ? 'Search live online grocery sources & weekly ads for your cart items'
-                              : 'Sync cart with locally saved manual/scanned prices'
-                          }
-                        >
-                          {isRefreshingPrices ? (
-                            <>
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              <span>
-                                {dataMode === 'online'
-                                  ? 'Fetching Online Prices...'
-                                  : 'Syncing Local Prices...'}
-                              </span>
-                            </>
-                          ) : dataMode === 'online' ? (
-                            <>
-                              <Globe className="w-3.5 h-3.5 text-emerald-400" />
-                              <span>Fetch Online Prices</span>
-                            </>
-                          ) : (
-                            <>
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              <span>Sync Local Prices</span>
-                            </>
-                          )}
-                        </button>
-                      )}
                     </div>
                   </div>
 

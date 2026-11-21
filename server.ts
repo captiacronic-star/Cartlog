@@ -69,13 +69,14 @@ function parseSafeImageDataUrl(rawImage: unknown): { mimeType: string; data: str
   return null;
 }
 
-function getAiClient() {
+function getAiClient(apiVersion?: string) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY environment variable is not configured.');
   }
   return new GoogleGenAI({
     apiKey,
+    ...(apiVersion ? { apiVersion } : {}),
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
@@ -89,7 +90,9 @@ async function generateWithFallback(
   preferredModel: string,
   params: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>
 ) {
-  const candidates = Array.from(new Set([preferredModel, 'gemini-2.5-flash']));
+  const candidates = Array.from(
+    new Set([preferredModel, 'gemini-2.5-flash', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'])
+  );
   let lastError: unknown = null;
   for (const modelName of candidates) {
     try {
@@ -98,11 +101,71 @@ async function generateWithFallback(
         model: modelName,
       });
     } catch (err: unknown) {
+      console.error(
+        `Gemini call failed for model "${modelName}":`,
+        (err as any)?.status || '',
+        (err as any)?.message || err
+      );
       lastError = err;
     }
   }
   throw lastError;
 }
+
+function classifyGeminiError(error: any): { status: number; code: string; message: string } {
+  const rawMsg = String(error?.message || '');
+  const httpStatus = Number(error?.status || error?.code || 0);
+
+  if (!process.env.GEMINI_API_KEY || /GEMINI_API_KEY|API key should be set/i.test(rawMsg)) {
+    return {
+      status: 503,
+      code: 'MISSING_API_KEY',
+      message: 'Online price lookup requires a configured Gemini API key in Settings > Secrets.',
+    };
+  }
+  if (httpStatus === 403 || /PERMISSION_DENIED|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(rawMsg)) {
+    return {
+      status: 403,
+      code: 'PERMISSION_DENIED',
+      message: 'Gemini API permission denied. Check your API key in Settings > Secrets.',
+    };
+  }
+  if (httpStatus === 400 || /API_KEY_INVALID|INVALID_ARGUMENT/i.test(rawMsg)) {
+    return {
+      status: 400,
+      code: 'BAD_REQUEST',
+      message: /API_KEY_INVALID/i.test(rawMsg)
+        ? 'Invalid Gemini API key. Check your key in Settings > Secrets.'
+        : 'Online price search request was rejected by the upstream service.',
+    };
+  }
+  if (httpStatus === 429 || /RESOURCE_EXHAUSTED|quota|rate/i.test(rawMsg)) {
+    return {
+      status: 429,
+      code: 'QUOTA_EXCEEDED',
+      message: 'Online search rate limit reached. Wait a moment and try again.',
+    };
+  }
+  if (httpStatus === 404 || /NOT_FOUND/i.test(rawMsg)) {
+    return {
+      status: 404,
+      code: 'MODEL_NOT_FOUND',
+      message: 'Configured Gemini search model is unavailable.',
+    };
+  }
+  return {
+    status: 500,
+    code: 'UPSTREAM_ERROR',
+    message: 'Could not reach online pricing sources right now. Check your connection or try again.',
+  };
+}
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
+  });
+});
 
 // Coordinate-indexed real store directory for instant Haversine nearest-store resolution
 interface VerifiedCoordinateStore {
@@ -638,11 +701,10 @@ app.post('/api/lookup-stores-by-zip', async (req, res) => {
   const fallbackFoodLion = findNearestFromDb('food_lion', zipLat, zipLon);
   const fallbackWalmart = findNearestFromDb('walmart', zipLat, zipLon);
 
-  // Step 2: Use Gemini 2.5 Flash with Google Search Grounding (NOTE: do not combine googleSearch with responseSchema)
+  // Step 2: Use Gemini with Google Search Grounding (v1beta required for googleSearch tool)
   try {
-    const ai = getAiClient();
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
+    const ai = getAiClient('v1beta');
+    const response = await generateWithFallback(ai, 'gemini-2.5-flash', {
       contents: `Use Google Search to find the nearest real, currently open physical grocery store street addresses to ${zipCity}, ${zipState} ${cleanZip} (coordinates ${zipLat}, ${zipLon}) for each of these 3 chains:
 1. Food City (K-VA-T Food Stores, foodcity.com)
 2. Food Lion (foodlion.com)
@@ -827,8 +889,8 @@ STRICT RULES (CRITICAL):
   ]
 }`;
 
-    const ai = getAiClient();
-    const response = await generateWithFallback(ai, 'gemini-4-hydrogen', {
+    const ai = getAiClient('v1beta');
+    const response = await generateWithFallback(ai, 'gemini-2.5-flash', {
       contents: prompt,
       config: {
         tools: [{ googleSearch: {} }],
@@ -939,6 +1001,10 @@ STRICT RULES (CRITICAL):
               sourceLabel,
               ...(safeUrl ? { sourceUrl: safeUrl } : {}),
             };
+            if (safeUrl && !seenUrls.has(safeUrl) && groundingSources.length < 20) {
+              seenUrls.add(safeUrl);
+              groundingSources.push({ title: sourceLabel, uri: safeUrl });
+            }
             verifiedPriceCount += 1;
           }
 
@@ -963,9 +1029,11 @@ STRICT RULES (CRITICAL):
       groundingSources,
     });
   } catch (error: any) {
-    console.error('Online Price Fetch Error:', error?.message || error);
-    return res.status(500).json({
-      error: 'Could not reach online pricing sources right now. Check your connection or enter prices manually.',
+    console.error('Online Price Fetch Error:', error?.status || '', error?.message || error);
+    const classified = classifyGeminiError(error);
+    return res.status(classified.status).json({
+      code: classified.code,
+      error: classified.message,
     });
   }
 });
