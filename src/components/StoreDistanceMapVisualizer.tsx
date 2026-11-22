@@ -48,6 +48,8 @@ interface StoreDistanceMapVisualizerProps {
   includeGasEstimate: boolean;
   onToggleIncludeGas: () => void;
   extraSavingsOverBestSingle: number;
+  controlledExpanded?: boolean;
+  onToggleExpanded?: () => void;
 }
 
 export default function StoreDistanceMapVisualizer({
@@ -60,8 +62,18 @@ export default function StoreDistanceMapVisualizer({
   includeGasEstimate,
   onToggleIncludeGas,
   extraSavingsOverBestSingle,
+  controlledExpanded,
+  onToggleExpanded,
 }: StoreDistanceMapVisualizerProps) {
-  const [isExpanded, setIsExpanded] = useState<boolean>(true);
+  const [internalExpanded, setInternalExpanded] = useState<boolean>(false);
+  const isExpanded = controlledExpanded !== undefined ? controlledExpanded : internalExpanded;
+  const toggleExpanded = () => {
+    if (onToggleExpanded) {
+      onToggleExpanded();
+    } else {
+      setInternalExpanded((v) => !v);
+    }
+  };
   const [selectedPinStoreId, setSelectedPinStoreId] = useState<StoreId | null>(null);
   const [zoomFactor, setZoomFactor] = useState<number>(1);
   const [routeOverlayMode, setRouteOverlayMode] = useState<'active_strategy' | 'compare_both'>(
@@ -393,7 +405,7 @@ export default function StoreDistanceMapVisualizer({
 
           <button
             type="button"
-            onClick={() => setIsExpanded((v) => !v)}
+            onClick={toggleExpanded}
             className="inline-flex items-center gap-1 px-3 py-2 sm:py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
           >
             <span>{isExpanded ? 'Hide Map' : 'Show Map'}</span>

@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCopy,
   Edit3,
   MapPin,
@@ -67,6 +69,11 @@ export default function InStoreShopMode({
   const [editingPriceKey, setEditingPriceKey] = useState<string | null>(null);
   const [priceDraft, setPriceDraft] = useState<string>('');
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const [collapsedAisles, setCollapsedAisles] = useState<Record<string, boolean>>({});
+
+  const toggleAisleCollapsed = (category: string) => {
+    setCollapsedAisles((prev) => ({ ...prev, [category]: !prev[category] }));
+  };
 
   const storeCounts = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -335,15 +342,39 @@ export default function InStoreShopMode({
               ))}
           </div>
 
-          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 font-medium cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={hideChecked}
-              onChange={(e) => setHideChecked(e.target.checked)}
-              className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-500"
-            />
-            Hide in-cart
-          </label>
+          <div className="flex items-center gap-2">
+            {aisleGroups.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const anyOpen = aisleGroups.some((g) => !collapsedAisles[g.category]);
+                  if (anyOpen) {
+                    const next: Record<string, boolean> = {};
+                    aisleGroups.forEach((g) => {
+                      next[g.category] = true;
+                    });
+                    setCollapsedAisles(next);
+                  } else {
+                    setCollapsedAisles({});
+                  }
+                }}
+                className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                {aisleGroups.some((g) => !collapsedAisles[g.category])
+                  ? 'Collapse Aisles'
+                  : 'Expand Aisles'}
+              </button>
+            )}
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 font-medium cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={hideChecked}
+                onChange={(e) => setHideChecked(e.target.checked)}
+                className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-500"
+              />
+              Hide in-cart
+            </label>
+          </div>
         </div>
 
         {shareFeedback && (
@@ -366,28 +397,58 @@ export default function InStoreShopMode({
         <div className="space-y-3">
           {aisleGroups.map(({ category, items: aisleItems }) => {
             const catChecked = aisleItems.filter((i) => i.checked).length;
+            const isAllChecked = aisleItems.length > 0 && catChecked === aisleItems.length;
             const isNonFood = isNonFoodCategory(category);
+            const isCollapsed = Boolean(collapsedAisles[category]);
+            const aisleSubtotal = fromCents(
+              aisleItems.reduce((sum, row) => sum + toCents(row.lineTotal), 0)
+            );
             return (
               <div
                 key={category}
                 className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs"
               >
-                <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                <button
+                  type="button"
+                  onClick={() => toggleAisleCollapsed(category)}
+                  aria-expanded={!isCollapsed}
+                  className={`w-full px-4 py-2.5 bg-slate-50 hover:bg-slate-100/80 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                    !isCollapsed ? 'border-b border-slate-200' : ''
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-800 truncate">
                       {category}
                     </span>
+                    {isAllChecked && (
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                        Done
+                      </span>
+                    )}
                     {isNonFood && (
                       <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-200 text-slate-700">
                         Non-Food Tax ({(nonFoodTaxRate * 100).toFixed(1)}%)
                       </span>
                     )}
                   </div>
-                  <span className="text-[11px] font-semibold text-slate-500">
-                    {catChecked}/{aisleItems.length}
-                  </span>
-                </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {aisleSubtotal > 0 && (
+                      <span className="text-[11px] font-mono font-semibold text-slate-600">
+                        ${aisleSubtotal.toFixed(2)}
+                      </span>
+                    )}
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      {catChecked}/{aisleItems.length}
+                    </span>
+                    {isCollapsed ? (
+                      <ChevronDown className="w-4 h-4 text-slate-500" />
+                    ) : (
+                      <ChevronUp className="w-4 h-4 text-slate-500" />
+                    )}
+                  </div>
+                </button>
 
+                {!isCollapsed && (
                 <div className="divide-y divide-slate-100">
                   {aisleItems.map((row) => {
                     const rowKey = `${row.item.id}:${row.assignedStoreId}`;
@@ -559,6 +620,7 @@ export default function InStoreShopMode({
                     );
                   })}
                 </div>
+                )}
               </div>
             );
           })}

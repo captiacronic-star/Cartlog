@@ -697,10 +697,23 @@ export async function fetchWalmartDirectPrice(item: {
 
           if (score < 25) continue;
 
-          const canonicalPath =
-            typeof it?.canonicalUrl === 'string' && it.canonicalUrl.startsWith('/')
-              ? `https://www.walmart.com${it.canonicalUrl.split('?')[0]}`
-              : buildStoreItemSearchUrl('walmart', item.name, 'Walmart');
+          let canonicalPath = buildStoreItemSearchUrl('walmart', item.name, 'Walmart');
+          if (typeof it?.canonicalUrl === 'string' && it.canonicalUrl.startsWith('/')) {
+            try {
+              const parsedCanonical = new URL(
+                it.canonicalUrl.split('?')[0],
+                'https://www.walmart.com'
+              );
+              if (
+                parsedCanonical.protocol === 'https:' &&
+                parsedCanonical.hostname === 'www.walmart.com'
+              ) {
+                canonicalPath = parsedCanonical.toString();
+              }
+            } catch {
+              // Keep safe default search URL
+            }
+          }
 
           if (!bestCandidate || score > bestCandidate.score) {
             bestCandidate = {
@@ -716,14 +729,26 @@ export async function fetchWalmartDirectPrice(item: {
       if (bestCandidate) {
         let verifiedPrice = bestCandidate.price;
         // For gallon milk, check canonical /ip/ page to get the exact $3.62 shelf price rather than $3.34 search thumbnail
-        if (
-          spec.targetUnitCategory === 'gallon' &&
-          bestCandidate.canonicalUrl.includes('walmart.com/ip/')
-        ) {
+        let validatedIpUrl: string | null = null;
+        if (spec.targetUnitCategory === 'gallon') {
+          try {
+            const parsedIp = new URL(bestCandidate.canonicalUrl);
+            if (
+              parsedIp.protocol === 'https:' &&
+              parsedIp.hostname === 'www.walmart.com' &&
+              parsedIp.pathname.startsWith('/ip/')
+            ) {
+              validatedIpUrl = parsedIp.toString();
+            }
+          } catch {
+            validatedIpUrl = null;
+          }
+        }
+        if (validatedIpUrl) {
           const ipController = new AbortController();
           const ipTimer = setTimeout(() => ipController.abort(), 4500);
           try {
-            const ipRes = await fetch(bestCandidate.canonicalUrl, {
+            const ipRes = await fetch(validatedIpUrl, {
               headers: {
                 'User-Agent': getFreshMobileUserAgent(),
                 Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',

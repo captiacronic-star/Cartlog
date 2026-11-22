@@ -16,6 +16,10 @@ import {
   Pencil,
   Smartphone,
   StickyNote,
+  ShoppingBag,
+  ScanBarcode,
+  Cloud,
+  ChevronsDownUp,
 } from 'lucide-react';
 
 interface GuideAndChangelogViewProps {
@@ -51,7 +55,8 @@ type ChangelogCategory =
   | 'Mobile & UX'
   | 'Pricing & Math'
   | 'List & Budget Tools'
-  | 'Scanners & AI';
+  | 'Scanners & AI'
+  | 'Security & Privacy';
 
 interface ChangelogRelease {
   version: string;
@@ -63,6 +68,20 @@ interface ChangelogRelease {
 }
 
 const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: 'v3.4.0',
+    date: 'November 22, 2026',
+    category: 'Security & Privacy',
+    headline: 'Collapsible Sections, Compact View Controls & End-to-End Security Hardening',
+    summary:
+      'Cut down vertical scrolling with persistent collapsible sections across Compare and Shop Mode, paired with a full cloud, household room, and data-import security hardening pass.',
+    highlights: [
+      'Collapsible Compare Sections & Saved Layout: Fold or expand Store Totals, Distance Map, Budget Guardrail, Weekly Specials, Quick Add, Past Staples, and Grocery Basket with 1-tap Compact and Expand All controls saved across reloads.',
+      'Collapsible Shop Mode Aisles: Every aisle group in In-Store Shop Mode collapses with a live progress count, Done badge, and aisle subtotal, plus a top Collapse/Expand Aisles button.',
+      'Verified-Email Cloud Access & Stronger Household Rooms: Enforced verified-email checks on Cloud Sync reads/writes, upgraded room invites to 8-character cryptographic codes, stripped emails from shared member labels, and added owner Rotate Code & atomic Delete Room controls.',
+      'Safe Links, Bounded Uploads & Strict URL Guards: Added strict https:// validation on rendered store and source URLs, enforced 2 MB / schema-bounded guards on local JSON backup and Google Keep Takeout uploads, validated Walmart product URLs strictly before fetching, and sanitized server error responses.',
+    ],
+  },
   {
     version: 'v3.3.0',
     date: 'November 22, 2026',
@@ -286,15 +305,15 @@ export default function GuideAndChangelogView({
       icon: <MapPin className="w-4 h-4 text-emerald-700" />,
     },
     {
-      stepNumber: '02. Online Mode & Live Price Fetching',
-      title: 'Fetch Live Online Prices or Work in Offline Mode',
-      subtitle: 'Top-bar lookup with verified web source links',
+      stepNumber: '02. Online Mode, Offline Mode & Temp Fill',
+      title: 'Fetch Live Online Prices or Temporarily Fill Offline Estimates',
+      subtitle: 'Direct store lookups, Offline Mode & "Prices may vary" fill',
       summary:
-        'Pull real published retail and weekly ad prices for your active cart in Online Mode, or switch to Offline Mode for 100% local manual & scanned prices.',
+        'Pull real published retail prices in Online Mode, or switch to Offline Mode to work strictly with your local prices—plus an optional non-destructive Temp Fill for empty cells.',
       bullets: [
-        'Tap "Fetch Online Prices" in the sticky top header to search live web pricing for all items in your list across your active stores.',
-        'Tap "View Sources" in the top status strip to inspect clickable source links for verified online prices, or tap "Online" on a single item row to refresh just that item.',
-        'Unverified stores stay at "No Price Set ($0.00)" and are never guessed or fabricated. Switch to Offline Mode anytime to lock strictly to your saved prices.',
+        'Tap "Fetch Online Prices" in the sticky top header to search official store catalogs and live weekly ads across your active ZIP code and store lineup.',
+        'Tap "View Sources" to inspect verified store links or tap "Online" on any single row to refresh just that item.',
+        'In Offline Mode, unverified cells stay at "No Price Set ($0.00)" by default. Enable "Temporarily Fill Unverified Prices" to overlay clearly marked amber Est. (~) regional estimates (with a "Prices may vary" notice) without overwriting any manual or scanned prices.',
       ],
       actionLabel: 'Fetch Online Prices Now',
       onAction: () => {
@@ -307,15 +326,15 @@ export default function GuideAndChangelogView({
       icon: <Globe className="w-4 h-4 text-emerald-700" />,
     },
     {
-      stepNumber: '03. 2-Tap Quick Edit & Exact Cent Math',
-      title: 'Update Any Store Price in 2 Taps with Exact Math',
-      subtitle: 'Strict localStorage binding & integer-cent precision',
+      stepNumber: '03. 2-Tap Quick Edit, Promos & Tax Split',
+      title: 'Edit Prices, BOGO/Coupons, Stale Badges & Food/Non-Food Tax',
+      subtitle: 'Integer-cent math, promo deals & dual tax rates',
       summary:
-        'Every dollar total is computed in exact integer cents and persisted straight to your device so totals never drift or reset.',
+        'Every dollar total is computed in exact integer cents with support for real-world grocery promotions, price freshness tracking, and separate Food vs. Non-Food tax rates.',
       bullets: [
-        'Tap any store price box (or "No Price Set") on any mobile card or desktop table row, type the exact shelf price, and tap the checkmark or press Enter.',
-        'Totals immediately recalculate using exact cent arithmetic (Unit Price × Quantity + local food tax + optional round-trip fuel).',
-        'Package unit prices automatically normalize across oz, lb (16 oz), fl oz, qt (32 fl oz), gal (128 fl oz), and L (33.814 fl oz).',
+        'Tap any store price box (or Est. cell) to enter an exact shelf price and optionally attach BOGO Free, BOGO 50%, Multi-Buy (e.g., 2 for $5), or a Digital Clip Coupon.',
+        'Prices older than 30 days automatically display a Stale badge so you know when a shelf price needs a quick refresh.',
+        'Household and non-food items are automatically taxed at your local general sales tax rate while groceries use your state food tax rate (customizable in ZIP & Stores).',
       ],
       actionLabel: 'Go to My Price Table',
       onAction: () => onOpenSection('comparator'),
@@ -389,6 +408,21 @@ export default function GuideAndChangelogView({
       icon: <ArrowDownWideNarrow className="w-4 h-4 text-emerald-700" />,
     },
     {
+      stepNumber: '06b. Collapsible Sections & Compact Layout',
+      title: 'Fold Sections to Cut Scrolling & Keep Your Basket Front-and-Center',
+      subtitle: '1-tap Compact / Expand All saved to your device',
+      summary:
+        'Keep the workspace uncluttered by collapsing panels you only check occasionally while keeping your totals and basket open.',
+      bullets: [
+        'Tap any section header (Store Totals, Distance Map, Budget Guardrail, Weekly Specials, Quick Add, Past Staples, or Grocery Basket) to fold or open it with a live summary badge.',
+        'Use the "Sections" bar at the top of the Compare view to hit "Compact" (keeps only Store Totals and Basket open) or "Expand All" in one tap.',
+        'Your expanded/collapsed choices persist automatically in browser storage across reloads.',
+      ],
+      actionLabel: 'Open Compare Workspace',
+      onAction: () => onOpenSection('comparator'),
+      icon: <ChevronsDownUp className="w-4 h-4 text-emerald-700" />,
+    },
+    {
       stepNumber: '07. Live Camera Shelf Tag Normalizer',
       title: 'Scan Shelf Tags to Normalize $/oz, $/lb & $/fl oz',
       subtitle: 'Zero-storage camera capture + deterministic unit math',
@@ -407,6 +441,21 @@ export default function GuideAndChangelogView({
       icon: <Scale className="w-4 h-4 text-emerald-700" />,
     },
     {
+      stepNumber: '07b. Barcode / UPC Pricebook Scanner',
+      title: 'Scan Product Barcodes to Build Your Personal Pricebook',
+      subtitle: 'Live BarcodeDetector, Open Food Facts & UPC memory',
+      summary:
+        'Scan any grocery UPC barcode in the aisle to match exact brand and package sizes, record the shelf price, and recognize it instantly on future trips.',
+      bullets: [
+        'Tap the Barcode icon in the header or inside Quick Add to scan live with your camera or type a UPC number manually.',
+        'CartScout checks your saved UPC pricebook first, then looks up product details via Open Food Facts with an AI vision fallback.',
+        'Save the exact store price straight into your cart and personal pricebook so future comparisons stay accurate.',
+      ],
+      actionLabel: 'Go to List & Barcode Scanner',
+      onAction: () => onOpenSection('comparator'),
+      icon: <ScanBarcode className="w-4 h-4 text-emerald-700" />,
+    },
+    {
       stepNumber: '08. Recipe & Receipt Scanner Studio',
       title: 'Scan Recipes for Ingredients & Receipts for Prices',
       subtitle: 'Turn recipes into carts and receipts into verified prices',
@@ -415,10 +464,26 @@ export default function GuideAndChangelogView({
       bullets: [
         'In the "Receipts" tab (Recipe & Receipt Scanner), scan any printed or handwritten recipe to extract ingredients and 1-tap add them to your active list.',
         'Switch to "Receipt Price Tracker" to scan a store receipt, log your trip total, and push verified shelf prices directly into your store comparison table.',
+        'Frequently bought items from past receipts also appear in the collapsible "Quick-Add Past Staples" drawer for 1-tap restocking.',
       ],
       actionLabel: 'Open Recipe & Receipt Studio',
       onAction: () => onOpenSection('recipes_receipts'),
       icon: <Receipt className="w-4 h-4 text-emerald-700" />,
+    },
+    {
+      stepNumber: '08b. In-Store Shop Mode & Per-Store Share',
+      title: 'Check Off Items by Aisle with a Live Running Register Total',
+      subtitle: 'Collapsible aisles, 1-tap price tweaks & split checklists',
+      summary:
+        'Switch to Shop Mode once you walk through the store doors for a distraction-free, aisle-by-aisle checklist with live basket math.',
+      bullets: [
+        'Tap "Shop Mode" in the top workspace bar to see sticky In-Basket, Still-Needed, and Projected Register totals (including Food/Non-Food tax).',
+        'Filter by store on Split-Store trips, collapse completed aisles (or tap "Collapse Aisles"), and tap any item price to fix a shelf mismatch on the spot.',
+        'Tap "Share" in the header or Shop Mode to copy or share clean, separate checklists per store.',
+      ],
+      actionLabel: 'Go to List & Shop Mode',
+      onAction: () => onOpenSection('comparator'),
+      icon: <ShoppingBag className="w-4 h-4 text-emerald-700" />,
     },
     {
       stepNumber: '09. Mobile Ergonomics & Aisle Catalog',
@@ -433,6 +498,21 @@ export default function GuideAndChangelogView({
       actionLabel: 'Explore Aisle Catalog',
       onAction: () => onOpenSection('catalog'),
       icon: <Smartphone className="w-4 h-4 text-emerald-700" />,
+    },
+    {
+      stepNumber: '10. Cloud Sync, Household Rooms & PWA Install',
+      title: 'Sync Across Devices, Shop Together & Install Offline',
+      subtitle: 'Verified-email cloud vault, 8-char room codes & JSON backup',
+      summary:
+        'Keep your pricebook backed up in the cloud, check off a live shared cart with family members, or install CartScout to your home screen for offline aisle access.',
+      bullets: [
+        'Tap the Cloud icon in the header to sign in with Google, back up or restore your private vault, or download/restore a full local .json backup file anytime.',
+        'Create a Live Household Room to share an 8-character invite code with family—items checked off in Shop Mode sync in real time, and room owners can Rotate Code or Delete Room anytime.',
+        'Tap "Install" in the header (when supported by your browser) to add CartScout as an installable offline-ready app with cached assets.',
+      ],
+      actionLabel: 'Return to Header Cloud Controls',
+      onAction: () => onOpenSection('comparator'),
+      icon: <Cloud className="w-4 h-4 text-emerald-700" />,
     },
   ];
 
@@ -468,6 +548,7 @@ export default function GuideAndChangelogView({
     'Pricing & Math',
     'List & Budget Tools',
     'Scanners & AI',
+    'Security & Privacy',
   ];
 
   return (
@@ -482,16 +563,16 @@ export default function GuideAndChangelogView({
             <span className="font-semibold text-emerald-800">CartScout Documentation</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono font-semibold text-slate-700">
-              Current Release v3.1.0
+              Current Release v3.4.0
             </span>
             <span aria-hidden="true">·</span>
-            <span>Updated Nov 21, 2026</span>
+            <span>Updated Nov 22, 2026</span>
           </div>
           <h2 className="text-lg sm:text-xl font-bold text-slate-900">
-            How to Use Guide & Release Changelog
+            How to Use Guide &amp; Release Changelog
           </h2>
           <p className="text-xs text-slate-600 max-w-2xl leading-relaxed">
-            Step-by-step walkthrough for live online price fetching, 2-tap exact pricing, mobile aisle mode, shelf tag normalization, and every CartScout release.
+            Step-by-step walkthrough for live online pricing, Offline Temp Fill, collapsible sections, In-Store Shop Mode, UPC barcode scanning, Cloud Household Sync, and every CartScout release.
           </p>
         </div>
 

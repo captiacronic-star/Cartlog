@@ -45,6 +45,8 @@ import {
   Share2,
   ClipboardCopy,
   Clock,
+  DollarSign,
+  ShoppingCart,
 } from 'lucide-react';
 import {
   GROCERY_CATALOG,
@@ -86,6 +88,7 @@ import {
 import {
   buildStoreItemSearchUrl,
   getStoreDisplayDomain,
+  sanitizeSafeHttpUrl,
 } from './utils/storeWebsites';
 import { buildTemporaryOfflineEstimate } from './utils/offlineEstimateFiller';
 import {
@@ -110,6 +113,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import InStoreShopMode from './components/InStoreShopMode';
 import BarcodeScannerModal from './components/BarcodeScannerModal';
 import CloudSyncDrawer, { FullBackupBundle, CloudSyncCartEntry } from './components/CloudSyncDrawer';
+import CollapsibleSection from './components/CollapsibleSection';
 
 // Helper to resolve backend API URL both on Web and inside standalone Capacitor Android APK
 const CLOUD_BACKEND_BASE = 'https://ais-pre-qowygau5tet223fm2t22im-244351681856.us-west2.run.app';
@@ -327,6 +331,81 @@ export default function App() {
       // ignore
     }
   }, [foodTaxOverride, nonFoodTaxOverride, minSplitSavingsDollars]);
+
+  // Collapsible Sections State (reduces vertical scrolling, persisted in localStorage)
+  type CollapsibleSectionKey =
+    | 'budget'
+    | 'scoreboard'
+    | 'distance_map'
+    | 'list_builder'
+    | 'grocery_list'
+    | 'split_checklists'
+    | 'strategy_receipt'
+    | 'store_directory';
+
+  const DEFAULT_OPEN_SECTIONS: Record<CollapsibleSectionKey, boolean> = {
+    budget: false,
+    scoreboard: true,
+    distance_map: false,
+    list_builder: false,
+    grocery_list: true,
+    split_checklists: true,
+    strategy_receipt: true,
+    store_directory: false,
+  };
+
+  const [openSections, setOpenSections] = useState<Record<CollapsibleSectionKey, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem('cartscout_open_sections_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return { ...DEFAULT_OPEN_SECTIONS, ...parsed };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_OPEN_SECTIONS;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cartscout_open_sections_v1', JSON.stringify(openSections));
+    } catch {
+      // ignore
+    }
+  }, [openSections]);
+
+  const toggleSection = (key: CollapsibleSectionKey) => {
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const setCompactSectionsView = () => {
+    setOpenSections({
+      budget: false,
+      scoreboard: false,
+      distance_map: false,
+      list_builder: false,
+      grocery_list: true,
+      split_checklists: false,
+      strategy_receipt: false,
+      store_directory: false,
+    });
+  };
+
+  const setExpandAllSections = () => {
+    setOpenSections({
+      budget: true,
+      scoreboard: true,
+      distance_map: true,
+      list_builder: true,
+      grocery_list: true,
+      split_checklists: true,
+      strategy_receipt: true,
+      store_directory: true,
+    });
+  };
 
   // Maximum Trip Budget Guardrail (persisted in localStorage, defaults to $35.00)
   const [maxBudget, setMaxBudget] = useState<number | null>(() => {
@@ -4094,18 +4173,22 @@ export default function App() {
                     })}
                   </span>
                 )}
-                {onlineSources.map((src) => (
-                  <a
-                    key={src.uri}
-                    href={src.uri}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white hover:bg-emerald-50 hover:text-emerald-900 border border-slate-200 hover:border-emerald-300 rounded-md transition-colors max-w-[240px]"
-                  >
-                    <span className="truncate">{src.title}</span>
-                    <ExternalLink className="w-3 h-3 shrink-0 text-slate-400" />
-                  </a>
-                ))}
+                {onlineSources.map((src) => {
+                  const safeUri = sanitizeSafeHttpUrl(src.uri);
+                  if (!safeUri) return null;
+                  return (
+                    <a
+                      key={safeUri}
+                      href={safeUri}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white hover:bg-emerald-50 hover:text-emerald-900 border border-slate-200 hover:border-emerald-300 rounded-md transition-colors max-w-[240px]"
+                    >
+                      <span className="truncate">{src.title}</span>
+                      <ExternalLink className="w-3 h-3 shrink-0 text-slate-400" />
+                    </a>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -5059,29 +5142,118 @@ export default function App() {
         )}
 
         {activeSection === 'comparator' && !inStoreShopMode && (
-          <div className="space-y-4 sm:space-y-6">
-            {/* Maximum Trip Budget Guardrail & Over-Budget Alert Banner */}
-            <BudgetGuardrailBanner
-              maxBudget={maxBudget}
-              onUpdateMaxBudget={setMaxBudget}
-              strategyMode={strategyMode}
-              onSetStrategyMode={setStrategyMode}
-              activeStrategyTotal={activeStrategyTotal}
-              activeStrategyLabel={activeStrategyLabel}
-              splitGrandTotal={pricingAnalysis.splitGrandTotal}
-              extraSavingsFromSplit={pricingAnalysis.extraSavingsOverBestSingle}
-              useStoreBrands={useStoreBrands}
-              onEnableStoreBrands={() => setUseStoreBrands(true)}
-              useLoyaltyCards={useLoyaltyCards}
-              onEnableLoyaltyCards={() => setUseLoyaltyCards(true)}
-              topCostItems={topCostImpactItems}
-              onDecreaseItemQty={(itemId) => updateQty(itemId, -1)}
-              onRemoveItem={removeItem}
-              onSortByCostImpact={() => {
-                setActiveSection('comparator');
-                setListSortBy('total_cost_impact');
-              }}
-            />
+          <div className="space-y-3 sm:space-y-4">
+            {/* Quick Collapsible Layout Controls Bar */}
+            <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide shrink-0 mr-1">
+                  Sections:
+                </span>
+                {(
+                  [
+                    { key: 'budget', label: 'Budget' },
+                    { key: 'scoreboard', label: 'Stores' },
+                    { key: 'distance_map', label: 'Map' },
+                    { key: 'list_builder', label: '+ Add Items' },
+                    { key: 'grocery_list', label: `List (${cart.length})` },
+                    { key: 'strategy_receipt', label: 'Receipt' },
+                    { key: 'store_directory', label: 'Addresses' },
+                  ] as Array<{ key: CollapsibleSectionKey; label: string }>
+                ).map((tab) => {
+                  const active = openSections[tab.key];
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => toggleSection(tab.key)}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : 'bg-slate-50 text-slate-500 border-slate-200 hover:text-slate-800'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={setCompactSectionsView}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
+                  title="Collapse summary panels to focus directly on your grocery list"
+                >
+                  Compact
+                </button>
+                <button
+                  type="button"
+                  onClick={setExpandAllSections}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
+                  title="Expand all sections"
+                >
+                  Expand All
+                </button>
+              </div>
+            </div>
+
+            {/* Maximum Trip Budget Guardrail & Over-Budget Alert Banner (Collapsible) */}
+            <CollapsibleSection
+              title="Trip Budget Guardrail"
+              icon={
+                <DollarSign
+                  className={`w-4 h-4 ${
+                    maxBudget !== null && activeStrategyTotal > maxBudget
+                      ? 'text-red-600'
+                      : 'text-emerald-700'
+                  }`}
+                />
+              }
+              summary={
+                maxBudget !== null && maxBudget > 0 ? (
+                  activeStrategyTotal > maxBudget ? (
+                    <span className="text-red-700 font-semibold font-mono">
+                      Over by ${(activeStrategyTotal - maxBudget).toFixed(2)} (${activeStrategyTotal.toFixed(2)} / ${maxBudget.toFixed(0)})
+                    </span>
+                  ) : (
+                    <span className="text-emerald-700 font-mono">
+                      ${activeStrategyTotal.toFixed(2)} / ${maxBudget.toFixed(0)} cap · ${(maxBudget - activeStrategyTotal).toFixed(2)} left
+                    </span>
+                  )
+                ) : (
+                  'Tap to set a max budget cap'
+                )
+              }
+              accent={
+                maxBudget !== null && activeStrategyTotal > maxBudget ? 'red' : 'default'
+              }
+              isOpen={openSections.budget}
+              onToggle={() => toggleSection('budget')}
+              flush
+            >
+              <BudgetGuardrailBanner
+                maxBudget={maxBudget}
+                onUpdateMaxBudget={setMaxBudget}
+                strategyMode={strategyMode}
+                onSetStrategyMode={setStrategyMode}
+                activeStrategyTotal={activeStrategyTotal}
+                activeStrategyLabel={activeStrategyLabel}
+                splitGrandTotal={pricingAnalysis.splitGrandTotal}
+                extraSavingsFromSplit={pricingAnalysis.extraSavingsOverBestSingle}
+                useStoreBrands={useStoreBrands}
+                onEnableStoreBrands={() => setUseStoreBrands(true)}
+                useLoyaltyCards={useLoyaltyCards}
+                onEnableLoyaltyCards={() => setUseLoyaltyCards(true)}
+                topCostItems={topCostImpactItems}
+                onDecreaseItemQty={(itemId) => updateQty(itemId, -1)}
+                onRemoveItem={removeItem}
+                onSortByCostImpact={() => {
+                  setActiveSection('comparator');
+                  setListSortBy('total_cost_impact');
+                }}
+              />
+            </CollapsibleSection>
 
             {/* Weekly Specials & Significant Price Drop Notification Center for Active Stores */}
             <WeeklySpecialsAlertCenter
@@ -5095,19 +5267,30 @@ export default function App() {
               onApplyAllSpecialsToCart={handleApplyAllSpecialsToCart}
             />
 
-            {/* Top Selected Stores Scoreboard Strip (Horizontal Scroll-Snap on Mobile, Grid on Desktop) */}
-            <section
-              aria-label="Store Totals Overview"
-              className={`flex md:grid overflow-x-auto md:overflow-visible snap-x snap-mandatory pb-1 md:pb-0 ${
-                pricingAnalysis.singleStoreTotals.length === 1
-                  ? 'md:grid-cols-1'
-                  : pricingAnalysis.singleStoreTotals.length === 2
-                  ? 'md:grid-cols-2'
-                  : pricingAnalysis.singleStoreTotals.length >= 4
-                  ? 'md:grid-cols-2 lg:grid-cols-4'
-                  : 'md:grid-cols-3'
-              } gap-3.5 sm:gap-5`}
+            {/* Top Selected Stores Scoreboard Strip (Collapsible) */}
+            <CollapsibleSection
+              title={`Store Totals Comparison (${pricingAnalysis.singleStoreTotals.length} Stores)`}
+              icon={<Store className="w-4 h-4 text-emerald-700" />}
+              summary={
+                <span className="font-mono">
+                  Best 1-Store: <strong className="text-emerald-700">{pricingAnalysis.cheapestSingleStore.meta.shortName} ${pricingAnalysis.cheapestSingleStore.grandTotal.toFixed(2)}</strong> · Split: ${pricingAnalysis.splitGrandTotal.toFixed(2)}
+                </span>
+              }
+              isOpen={openSections.scoreboard}
+              onToggle={() => toggleSection('scoreboard')}
             >
+              <section
+                aria-label="Store Totals Overview"
+                className={`flex md:grid overflow-x-auto md:overflow-visible snap-x snap-mandatory pb-1 md:pb-0 ${
+                  pricingAnalysis.singleStoreTotals.length === 1
+                    ? 'md:grid-cols-1'
+                    : pricingAnalysis.singleStoreTotals.length === 2
+                    ? 'md:grid-cols-2'
+                    : pricingAnalysis.singleStoreTotals.length >= 4
+                    ? 'md:grid-cols-2 lg:grid-cols-4'
+                    : 'md:grid-cols-3'
+                } gap-3.5 sm:gap-5`}
+              >
               {pricingAnalysis.singleStoreTotals.map((storeSummary) => {
                 const isBestOverall =
                   pricingAnalysis.cheapestSingleStore.storeId === storeSummary.storeId;
@@ -5215,7 +5398,8 @@ export default function App() {
                   </div>
                 );
               })}
-            </section>
+              </section>
+            </CollapsibleSection>
 
             {/* Split-Trip "Worth It?" Verdict & Per-Store Quick-Share Strip */}
             {cart.length > 0 && pricingAnalysis.cheapestSingleStore.pricedItemCount > 0 && (
@@ -5275,7 +5459,7 @@ export default function App() {
               </div>
             )}
 
-            {/* Geographic Coordinate Map & Split-Store Distance Cost Visualizer */}
+            {/* Geographic Coordinate Map & Split-Store Distance Cost Visualizer (Collapsible) */}
             <StoreDistanceMapVisualizer
               currentRegion={currentRegion}
               singleStoreTotals={pricingAnalysis.singleStoreTotals}
@@ -5286,20 +5470,25 @@ export default function App() {
               includeGasEstimate={includeGasEstimate}
               onToggleIncludeGas={() => setIncludeGasEstimate((v) => !v)}
               extraSavingsOverBestSingle={pricingAnalysis.extraSavingsOverBestSingle}
+              controlledExpanded={openSections.distance_map}
+              onToggleExpanded={() => toggleSection('distance_map')}
             />
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-8 items-start">
             {/* Left 8 Columns: Grocery List Input Studio + Editable Comparison Table */}
-            <div className="lg:col-span-8 space-y-6">
-              {/* GROCERY LIST INPUT & BUILDER CARD */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="lg:col-span-8 space-y-4 sm:space-y-5">
+              {/* GROCERY LIST INPUT & BUILDER CARD (Collapsible — auto-expanded when cart is empty) */}
+              <CollapsibleSection
+                title="Build & Add Items to Your List"
+                icon={<ClipboardList className="w-4 h-4 text-emerald-700" />}
+                summary="Scan Tag · Barcode · Paste List · Quick Search"
+                isOpen={openSections.list_builder || cart.length === 0}
+                onToggle={() => toggleSection('list_builder')}
+              >
+                <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                      <ClipboardList className="w-4 h-4 text-emerald-700" />
-                      <span>Build & Edit Your Grocery List</span>
-                    </h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
+                    <p className="text-xs text-slate-500">
                       Tap <span className="font-semibold text-emerald-800">Scan Tag</span> to open your live rear camera & normalize unit price ($/oz, $/lb, $/fl oz), or add items below.
                     </p>
                   </div>
@@ -6079,7 +6268,8 @@ export default function App() {
                 {customItemError && (
                   <div className="text-xs text-red-600">{customItemError}</div>
                 )}
-              </div>
+                </div>
+              </CollapsibleSection>
 
               {/* Strategy Recommendation Banner */}
               <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -6137,16 +6327,25 @@ export default function App() {
                 </button>
               </div>
 
-              {/* High-Density Editable Item Comparison Table */}
-              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                <div className="px-5 py-4 border-b border-slate-200 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-4">
+              {/* High-Density Editable Item Comparison Table (Collapsible) */}
+              <CollapsibleSection
+                title={`Your Editable Grocery List (${cart.length} items · ${cart.reduce((s, e) => s + e.qty, 0)} units)`}
+                icon={<ShoppingCart className="w-4 h-4 text-emerald-700" />}
+                summary={
+                  <span className="font-mono">
+                    {strategyMode === 'best_overall'
+                      ? `1-Store: $${pricingAnalysis.cheapestSingleStore.grandTotal.toFixed(2)}`
+                      : `Split: $${pricingAnalysis.splitGrandTotal.toFixed(2)}`}
+                  </span>
+                }
+                isOpen={openSections.grocery_list}
+                onToggle={() => toggleSection('grocery_list')}
+                flush
+              >
+                <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <h3 className="text-sm font-semibold text-slate-900">
-                        Your Editable Grocery List ({cart.length} line items ·{' '}
-                        {cart.reduce((s, e) => s + e.qty, 0)} total units)
-                      </h3>
-                      <p className="text-xs text-slate-500 mt-0.5">
+                      <p className="text-xs text-slate-500">
                         Sort by <span className="font-semibold text-slate-700">Total Cost Impact</span> or{' '}
                         <span className="font-semibold text-slate-700">Cheapest Per Item</span> to spot your biggest savings opportunities, or tap any price to edit.
                       </p>
@@ -6212,18 +6411,22 @@ export default function App() {
 
                       {showOnlineSources && (
                         <div className="flex flex-wrap gap-1.5">
-                          {onlineSources.map((src) => (
-                            <a
-                              key={src.uri}
-                              href={src.uri}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-emerald-50 hover:text-emerald-900 border border-slate-200 hover:border-emerald-300 rounded-md transition-colors max-w-[260px]"
-                            >
-                              <span className="truncate">{src.title}</span>
-                              <ExternalLink className="w-3 h-3 shrink-0 text-slate-400" />
-                            </a>
-                          ))}
+                          {onlineSources.map((src) => {
+                            const safeUri = sanitizeSafeHttpUrl(src.uri);
+                            if (!safeUri) return null;
+                            return (
+                              <a
+                                key={safeUri}
+                                href={safeUri}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-50 hover:bg-emerald-50 hover:text-emerald-900 border border-slate-200 hover:border-emerald-300 rounded-md transition-colors max-w-[260px]"
+                              >
+                                <span className="truncate">{src.title}</span>
+                                <ExternalLink className="w-3 h-3 shrink-0 text-slate-400" />
+                              </a>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -6617,7 +6820,7 @@ export default function App() {
                                 const freshness = getPriceFreshness(pricingEntry);
                                 const storeMeta = getStoreMeta(sId);
                                 const directSiteUrl =
-                                  (isOnlinePrice && pricingEntry.sourceUrl) ||
+                                  (isOnlinePrice && sanitizeSafeHttpUrl(pricingEntry.sourceUrl)) ||
                                   buildStoreItemSearchUrl(sId, item.name, storeMeta.name);
                                 const displayDomain = getStoreDisplayDomain(sId, storeMeta.name);
                                 const totalP =
@@ -7349,7 +7552,7 @@ export default function App() {
                                   hasPrice && pricingEntry.sourceType === 'estimated';
                                 const storeMeta = getStoreMeta(sId);
                                 const directSiteUrl =
-                                  (isOnlinePrice && pricingEntry.sourceUrl) ||
+                                  (isOnlinePrice && sanitizeSafeHttpUrl(pricingEntry.sourceUrl)) ||
                                   buildStoreItemSearchUrl(sId, item.name, storeMeta.name);
                                 const displayDomain = getStoreDisplayDomain(sId, storeMeta.name);
                                 const isQuickEditing =
@@ -7749,14 +7952,17 @@ export default function App() {
                   )}
                   </>
                 )}
-              </div>
+              </CollapsibleSection>
 
-              {/* When in "Go Individually" Mode: Show Dedicated Store Checklists by Stop */}
+              {/* When in "Go Individually" Mode: Show Dedicated Store Checklists by Stop (Collapsible) */}
               {strategyMode === 'go_individually' && cart.length > 0 && (
-                <div className="space-y-4">
-                  <h3 className="text-base font-bold text-slate-900">
-                    Individual Store Shopping Checklists (ZIP {zipCode})
-                  </h3>
+                <CollapsibleSection
+                  title={`Individual Store Checklists (ZIP ${zipCode})`}
+                  icon={<Split className="w-4 h-4 text-emerald-700" />}
+                  summary={`${pricingAnalysis.activeStoresVisited} stops · $${pricingAnalysis.splitGrandTotal.toFixed(2)}`}
+                  isOpen={openSections.split_checklists}
+                  onToggle={() => toggleSection('split_checklists')}
+                >
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     {activeStoreIds.map((sId) => {
                       const bucketItems = pricingAnalysis.buckets[sId] || [];
@@ -7835,18 +8041,37 @@ export default function App() {
                       );
                     })}
                   </div>
-                </div>
+                </CollapsibleSection>
               )}
             </div>
 
             {/* Right 4 Columns: Contiguous Trip Decision & Receipt Summary */}
-            <aside className="lg:col-span-4 space-y-6">
-              <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+            <aside className="lg:col-span-4 space-y-4 sm:space-y-5">
+              <CollapsibleSection
+                title={
+                  strategyMode === 'best_overall'
+                    ? `Optimal Receipt: ${pricingAnalysis.cheapestSingleStore.meta.shortName}`
+                    : `Split Receipt (${pricingAnalysis.activeStoresVisited} Stops)`
+                }
+                icon={<Receipt className="w-4 h-4 text-emerald-700" />}
+                summary={
+                  <span className="font-mono font-bold text-emerald-700">
+                    $
+                    {(strategyMode === 'best_overall'
+                      ? pricingAnalysis.cheapestSingleStore.grandTotal
+                      : pricingAnalysis.splitGrandTotal
+                    ).toFixed(2)}
+                  </span>
+                }
+                isOpen={openSections.strategy_receipt}
+                onToggle={() => toggleSection('strategy_receipt')}
+              >
+                <div className="space-y-5">
                 <div>
                   <div className="text-xs text-slate-500">
                     ZIP {currentRegion.zip} Optimal Strategy Receipt
                   </div>
-                  <h3 className="text-lg font-bold text-slate-900 mt-0.5">
+                  <h3 className="text-base font-bold text-slate-900 mt-0.5">
                     {strategyMode === 'best_overall'
                       ? `1-Store Trip: ${pricingAnalysis.cheapestSingleStore.meta.name}`
                       : `Split-Store Trip (${pricingAnalysis.activeStoresVisited} Stops)`}
@@ -7955,17 +8180,22 @@ export default function App() {
                     Generate 1K/2K/4K Cart Photo
                   </button>
                 </div>
-              </div>
+                </div>
+              </CollapsibleSection>
 
-              {/* Local Store Directory Card for Current ZIP */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <div className="flex items-center justify-between gap-2">
+              {/* Local Store Directory Card for Current ZIP (Collapsible) */}
+              <CollapsibleSection
+                title={`Verified Store Locations (ZIP ${currentRegion.zip})`}
+                icon={<MapPin className="w-4 h-4 text-emerald-700" />}
+                summary={`${activeStoreIds.length} active stores`}
+                isOpen={openSections.store_directory}
+                onToggle={() => toggleSection('store_directory')}
+              >
+                <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h4 className="text-xs font-semibold text-slate-900">
-                      Verified Store Locations Near ZIP {currentRegion.zip}
-                    </h4>
                     {isLookingUpStores && (
-                      <p className="text-[11px] text-emerald-700 flex items-center gap-1 mt-0.5">
+                      <p className="text-[11px] text-emerald-700 flex items-center gap-1">
                         <Loader2 className="w-3 h-3 animate-spin" />
                         Verifying nearest addresses via Google Search...
                       </p>
@@ -8138,7 +8368,8 @@ export default function App() {
                     })}
                   </div>
                 )}
-              </div>
+                </div>
+              </CollapsibleSection>
             </aside>
             </div>
           </div>

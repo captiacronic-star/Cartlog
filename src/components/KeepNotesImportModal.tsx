@@ -151,8 +151,14 @@ export default function KeepNotesImportModal({
   };
 
   const handleKeepFilesUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    if (files.length === 0) return;
+    const MAX_KEEP_FILES = 50;
+    const MAX_KEEP_FILE_BYTES = 2 * 1024 * 1024; // 2 MB per file
+    const MAX_ITEMS_PER_NOTE = 500;
+    const selectedFiles = Array.from(e.target.files || []);
+    if (selectedFiles.length === 0) return;
+
+    const files = selectedFiles.slice(0, MAX_KEEP_FILES);
+    let skippedOversizedCount = 0;
 
     setFeedbackError(null);
     setFeedbackInfo(null);
@@ -160,21 +166,38 @@ export default function KeepNotesImportModal({
     const parsedNotes: ParsedKeepNote[] = [];
 
     for (const file of files) {
+      if (file.size > MAX_KEEP_FILE_BYTES) {
+        skippedOversizedCount += 1;
+        continue;
+      }
       try {
         const content = await file.text();
         const lower = file.name.toLowerCase();
         if (lower.endsWith('.json')) {
-          const notesFromJson = parseKeepTakeoutJson(content, file.name);
+          const notesFromJson = parseKeepTakeoutJson(content, file.name).map((note) => ({
+            ...note,
+            items: note.items.slice(0, MAX_ITEMS_PER_NOTE),
+          }));
           parsedNotes.push(...notesFromJson);
         } else if (lower.endsWith('.html') || lower.endsWith('.htm')) {
           const htmlNote = parseKeepTakeoutHtml(content, file.name);
-          if (htmlNote) parsedNotes.push(htmlNote);
+          if (htmlNote) {
+            parsedNotes.push({
+              ...htmlNote,
+              items: htmlNote.items.slice(0, MAX_ITEMS_PER_NOTE),
+            });
+          }
         } else {
           const txtNote = parseKeepPlainText(
             content,
             file.name.replace(/\.(txt|md)$/i, '') || 'Keep Note'
           );
-          if (txtNote.items.length > 0) parsedNotes.push(txtNote);
+          if (txtNote.items.length > 0) {
+            parsedNotes.push({
+              ...txtNote,
+              items: txtNote.items.slice(0, MAX_ITEMS_PER_NOTE),
+            });
+          }
         }
       } catch {
         // Ignore unparseable files in a multi-file Takeout batch
@@ -187,7 +210,9 @@ export default function KeepNotesImportModal({
 
     if (parsedNotes.length === 0) {
       setFeedbackError(
-        'No checklist or note items were found in the selected file(s). Choose Google Keep Takeout .json, .html, or .txt note files.'
+        skippedOversizedCount > 0
+          ? 'Selected file(s) exceeded the 2 MB per-file safety limit. Choose smaller Google Keep .json, .html, or .txt note files.'
+          : 'No checklist or note items were found in the selected file(s). Choose Google Keep Takeout .json, .html, or .txt note files.'
       );
       return;
     }

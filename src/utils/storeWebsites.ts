@@ -217,6 +217,21 @@ export function getStoreDisplayDomain(storeId: string, storeName?: string): stri
   return cfg ? cfg.displayDomain : 'store site';
 }
 
+export function sanitizeSafeHttpUrl(rawUrl: unknown): string | undefined {
+  if (typeof rawUrl !== 'string') return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2048) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return undefined;
+    }
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
 function extractHostname(rawUrl: string): string | null {
   try {
     const parsed = new URL(rawUrl.trim());
