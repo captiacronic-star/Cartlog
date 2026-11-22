@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   html,
@@ -12,6 +13,11 @@
     background-color: #FAFAFA;
     color: #0F172A;
     -webkit-font-smoothing: antialiased;
+  }
+
+  .dark body {
+    background-color: #020617;
+    color: #F1F5F9;
   }
 
   .font-mono {

@@ -47,6 +47,13 @@ import {
   Clock,
   DollarSign,
   ShoppingCart,
+  Mic,
+  MicOff,
+  Moon,
+  Sun,
+  CreditCard,
+  TrendingUp,
+  Target,
 } from 'lucide-react';
 import {
   GROCERY_CATALOG,
@@ -110,10 +117,21 @@ import GuideAndChangelogView from './components/GuideAndChangelogView';
 import StoreDistanceMapVisualizer from './components/StoreDistanceMapVisualizer';
 import KeepNotesImportModal, { KeepImportPayload } from './components/KeepNotesImportModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import InStoreShopMode from './components/InStoreShopMode';
+import InStoreShopMode, { CompleteTripPayload } from './components/InStoreShopMode';
 import BarcodeScannerModal from './components/BarcodeScannerModal';
 import CloudSyncDrawer, { FullBackupBundle, CloudSyncCartEntry } from './components/CloudSyncDrawer';
 import CollapsibleSection from './components/CollapsibleSection';
+import LoyaltyWalletModal from './components/LoyaltyWalletModal';
+import SpendingInsightsView from './components/SpendingInsightsView';
+import UndoToast, { UndoToastState } from './components/UndoToast';
+import {
+  CompletedTripRecord,
+  LoyaltyCardEntry,
+  parseVoiceGroceryTranscript,
+  StockUpHit,
+  StockUpTargetMap,
+  StoreAisleOrderMap,
+} from './utils/shopSmartFeatures';
 
 // Helper to resolve backend API URL both on Web and inside standalone Capacitor Android APK
 const CLOUD_BACKEND_BASE = 'https://ais-pre-qowygau5tet223fm2t22im-244351681856.us-west2.run.app';
@@ -336,6 +354,7 @@ export default function App() {
   type CollapsibleSectionKey =
     | 'budget'
     | 'scoreboard'
+    | 'insights'
     | 'distance_map'
     | 'list_builder'
     | 'grocery_list'
@@ -346,6 +365,7 @@ export default function App() {
   const DEFAULT_OPEN_SECTIONS: Record<CollapsibleSectionKey, boolean> = {
     budget: false,
     scoreboard: true,
+    insights: false,
     distance_map: false,
     list_builder: false,
     grocery_list: true,
@@ -385,6 +405,7 @@ export default function App() {
     setOpenSections({
       budget: false,
       scoreboard: false,
+      insights: false,
       distance_map: false,
       list_builder: false,
       grocery_list: true,
@@ -398,6 +419,7 @@ export default function App() {
     setOpenSections({
       budget: true,
       scoreboard: true,
+      insights: true,
       distance_map: true,
       list_builder: true,
       grocery_list: true,
@@ -406,6 +428,204 @@ export default function App() {
       store_directory: true,
     });
   };
+
+  // Dark Mode (Tailwind v4 class-based `.dark` on <html>)
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('cartscout_theme_v1') === 'dark';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+    try {
+      localStorage.setItem('cartscout_theme_v1', darkMode ? 'dark' : 'light');
+    } catch {
+      // ignore
+    }
+  }, [darkMode]);
+
+  // 5-Second Undo Toast State
+  const [undoToast, setUndoToast] = useState<UndoToastState | null>(null);
+  const triggerUndoToast = (message: string, onUndo: () => void) => {
+    setUndoToast({ id: Date.now(), message, onUndo });
+  };
+
+  // Loyalty Card Barcode Wallet (persisted locally)
+  const [showLoyaltyWallet, setShowLoyaltyWallet] = useState<boolean>(false);
+  const [loyaltyCards, setLoyaltyCards] = useState<LoyaltyCardEntry[]>(() => {
+    try {
+      const raw = localStorage.getItem('cartscout_loyalty_cards_v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cartscout_loyalty_cards_v1', JSON.stringify(loyaltyCards));
+    } catch {
+      // ignore
+    }
+  }, [loyaltyCards]);
+
+  // Completed Trips Log (feeds Spending & Inflation Tracker)
+  const [completedTrips, setCompletedTrips] = useState<CompletedTripRecord[]>(() => {
+    try {
+      const raw = localStorage.getItem('cartscout_completed_trips_v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cartscout_completed_trips_v1', JSON.stringify(completedTrips));
+    } catch {
+      // ignore
+    }
+  }, [completedTrips]);
+
+  // Stock-Up Target Prices (itemId -> target max unit price)
+  const [stockUpTargets, setStockUpTargets] = useState<StockUpTargetMap>(() => {
+    try {
+      const raw = localStorage.getItem('cartscout_stockup_targets_v1');
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cartscout_stockup_targets_v1', JSON.stringify(stockUpTargets));
+    } catch {
+      // ignore
+    }
+  }, [stockUpTargets]);
+
+  const handleSetStockUpTarget = (itemId: string, price: number | null) => {
+    setStockUpTargets((prev) => {
+      const next = { ...prev };
+      if (price === null || !Number.isFinite(price) || price <= 0) {
+        delete next[itemId];
+      } else {
+        next[itemId] = Number(price.toFixed(2));
+      }
+      return next;
+    });
+  };
+
+  // Custom Store Aisle Orders (storeKey -> ordered categories)
+  const [storeAisleOrders, setStoreAisleOrders] = useState<StoreAisleOrderMap>(() => {
+    try {
+      const raw = localStorage.getItem('cartscout_store_aisle_orders_v1');
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cartscout_store_aisle_orders_v1', JSON.stringify(storeAisleOrders));
+    } catch {
+      // ignore
+    }
+  }, [storeAisleOrders]);
+
+  // Pre-Trip "Already Have at Home" Pantry Snooze IDs
+  const [haveAtHomeIds, setHaveAtHomeIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('cartscout_have_at_home_v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cartscout_have_at_home_v1', JSON.stringify(haveAtHomeIds));
+    } catch {
+      // ignore
+    }
+  }, [haveAtHomeIds]);
+
+  const toggleHaveAtHome = (itemId: string) => {
+    setHaveAtHomeIds((prev) =>
+      prev.includes(itemId) ? prev.filter((id) => id !== itemId) : [...prev, itemId]
+    );
+  };
+
+  // Shop Mode Out-of-Stock IDs & Scale Weights (kept separate from Firestore cart schema)
+  const [outOfStockIds, setOutOfStockIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('cartscout_oos_ids_v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cartscout_oos_ids_v1', JSON.stringify(outOfStockIds));
+    } catch {
+      // ignore
+    }
+  }, [outOfStockIds]);
+
+  const toggleOutOfStock = (itemId: string) => {
+    setOutOfStockIds((prev) =>
+      prev.includes(itemId) ? prev.filter((id) => id !== itemId) : [...prev, itemId]
+    );
+  };
+
+  const [itemWeights, setItemWeights] = useState<Record<string, number>>(() => {
+    try {
+      const raw = localStorage.getItem('cartscout_item_weights_v1');
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cartscout_item_weights_v1', JSON.stringify(itemWeights));
+    } catch {
+      // ignore
+    }
+  }, [itemWeights]);
+
+  const handleSetItemWeight = (itemId: string, weightLbs: number | null) => {
+    setItemWeights((prev) => {
+      const next = { ...prev };
+      if (weightLbs === null || !Number.isFinite(weightLbs) || weightLbs <= 0) {
+        delete next[itemId];
+      } else {
+        next[itemId] = Number(weightLbs.toFixed(2));
+      }
+      return next;
+    });
+  };
+
+  // Voice-to-List Quick Add State (Web Speech API)
+  const [isVoiceListening, setIsVoiceListening] = useState<boolean>(false);
+  const [voiceFeedback, setVoiceFeedback] = useState<string | null>(null);
+  const speechRecognitionRef = useRef<any>(null);
 
   // Maximum Trip Budget Guardrail (persisted in localStorage, defaults to $35.00)
   const [maxBudget, setMaxBudget] = useState<number | null>(() => {
@@ -1587,8 +1807,18 @@ export default function App() {
     return [...fromReceipts, ...fallbackEssentials];
   }, [cart, catalogItems, savedListSyncVersion]);
 
+  const haveAtHomeSet = useMemo(() => new Set(haveAtHomeIds), [haveAtHomeIds]);
+  const activeTripCart = useMemo(
+    () => cart.filter((entry) => !haveAtHomeSet.has(entry.item.id)),
+    [cart, haveAtHomeSet]
+  );
+  const snoozedCartEntries = useMemo(
+    () => cart.filter((entry) => haveAtHomeSet.has(entry.item.id)),
+    [cart, haveAtHomeSet]
+  );
+
   // Comprehensive Cent-Exact Price Calculation across all currently selected stores (activeStoreIds)
-  // Applies Per-Item Promo/BOGO/Coupon math and Food vs. Non-Food Tax Split!
+  // Applies Per-Item Promo/BOGO/Coupon math, Food vs. Non-Food Tax Split, and excludes Pantry Snoozed items!
   const pricingAnalysis = useMemo(() => {
     const storeIds: StoreId[] = activeStoreIds;
 
@@ -1610,7 +1840,7 @@ export default function App() {
       let unpricedItemCount = 0;
       let estimatedItemCount = 0;
 
-      cart.forEach(({ item, qty }) => {
+      activeTripCart.forEach(({ item, qty }) => {
         const verifiedOnlyEntry = getStorePricingEntry(item, storeId, {
           allowOfflineEstimate: false,
         });
@@ -1713,7 +1943,7 @@ export default function App() {
       buckets[sId] = [];
     });
 
-    const rawLineComparisons = cart.map(({ item, qty, pinnedStore, checked }) => {
+    const rawLineComparisons = activeTripCart.map(({ item, qty, pinnedStore, checked }) => {
       const pricesByStore: Record<string, number> = {};
       const lineTotalsByStore: Record<string, number> = {};
       const promoSavingsByStore: Record<string, number> = {};
@@ -1958,7 +2188,7 @@ export default function App() {
       totalUnverifiedSlots,
     };
   }, [
-    cart,
+    activeTripCart,
     currentRegion,
     useLoyaltyCards,
     useStoreBrands,
@@ -1972,6 +2202,49 @@ export default function App() {
     effectiveNonFoodTaxRate,
     minSplitSavingsDollars,
   ]);
+
+  // Stock-Up Deal Alerts: flags items whose lowest verified store price meets or beats your target
+  const stockUpHits = useMemo<StockUpHit[]>(() => {
+    const hits: StockUpHit[] = [];
+    for (const row of pricingAnalysis.lineComparisons) {
+      const target = stockUpTargets[row.item.id];
+      if (!target || target <= 0) continue;
+      let bestStore: StoreId | null = null;
+      let bestPrice = Infinity;
+      for (const sId of activeStoreIds) {
+        const entry = getStorePricingEntry(row.item, sId, { allowOfflineEstimate: false });
+        const p = row.pricesByStore[sId] || 0;
+        if (entry.sourceType !== 'estimated' && toCents(p) > 0 && p < bestPrice) {
+          bestPrice = p;
+          bestStore = sId;
+        }
+      }
+      if (bestStore && bestPrice <= target) {
+        hits.push({
+          itemId: row.item.id,
+          itemName: row.item.name,
+          unit: row.item.unit,
+          targetPrice: target,
+          currentBestPrice: bestPrice,
+          storeId: bestStore,
+          storeName: getStoreMeta(bestStore).shortName,
+          savingsPerUnit: Number(Math.max(0, target - bestPrice).toFixed(2)),
+        });
+      }
+    }
+    return hits;
+  }, [pricingAnalysis.lineComparisons, stockUpTargets, activeStoreIds, allStoreMetadataMap]);
+
+  // Saved receipts reader for Spending & Inflation Insights
+  const savedReceiptsForInsights = useMemo(() => {
+    try {
+      const raw = localStorage.getItem('cartscout_saved_receipts_v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }, [savedListSyncVersion, completedTrips.length]);
 
   // Share or copy a clean per-store text checklist (supports Split-Store individual stops or 1-Store winner)
   const handleSharePerStoreList = async (targetStoreId: StoreId) => {
@@ -2151,19 +2424,201 @@ export default function App() {
   };
 
   const removeItem = (itemId: string) => {
+    const prevCart = [...cart];
+    const target = prevCart.find((entry) => entry.item.id === itemId);
     setCart((prev) => prev.filter((entry) => entry.item.id !== itemId));
     if (editingItemId === itemId) {
       setEditingItemId(null);
     }
+    if (target) {
+      triggerUndoToast(`Removed "${target.item.name}" from list`, () => {
+        setCart(prevCart);
+      });
+    }
   };
 
   const clearCheckedItems = () => {
+    const prevCart = [...cart];
+    const removedCount = prevCart.filter((e) => e.checked).length;
+    if (removedCount === 0) return;
     setCart((prev) => prev.filter((entry) => !entry.checked));
+    triggerUndoToast(
+      `Cleared ${removedCount} checked ${removedCount === 1 ? 'item' : 'items'}`,
+      () => setCart(prevCart)
+    );
   };
 
   const clearEntireList = () => {
+    if (cart.length === 0) return;
+    const prevCart = [...cart];
     setCart([]);
     setEditingItemId(null);
+    triggerUndoToast(`Cleared all ${prevCart.length} items from your list`, () => {
+      setCart(prevCart);
+    });
+  };
+
+  // Voice-to-List Quick Add handler (Web Speech API)
+  const handleToggleVoiceAdd = () => {
+    if (isVoiceListening) {
+      try {
+        speechRecognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setIsVoiceListening(false);
+      return;
+    }
+
+    const SpeechRecCtor =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecCtor) {
+      setVoiceFeedback(
+        'Voice recognition is not supported in this browser. Try Chrome, Edge, or Safari on mobile.'
+      );
+      window.setTimeout(() => setVoiceFeedback(null), 4000);
+      return;
+    }
+
+    try {
+      const recognition = new SpeechRecCtor();
+      recognition.lang = 'en-US';
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+      speechRecognitionRef.current = recognition;
+      setIsVoiceListening(true);
+      setVoiceFeedback('Listening… say items like "2 gallons milk, 3 lb chicken breast, eggs"');
+
+      recognition.onresult = (event: any) => {
+        const transcript = String(event?.results?.[0]?.[0]?.transcript || '').trim();
+        setIsVoiceListening(false);
+        if (!transcript) {
+          setVoiceFeedback('Did not catch any items. Tap the mic and try again.');
+          return;
+        }
+        const parsedItems = parseVoiceGroceryTranscript(transcript);
+        if (parsedItems.length === 0) {
+          setNewItemName(transcript);
+          setVoiceFeedback(`Heard: "${transcript}" — review and tap Add.`);
+          return;
+        }
+
+        const newlyCreatedCatalog: GroceryCatalogItem[] = [];
+        setCart((prevCart) => {
+          const next = [...prevCart];
+          for (const spoken of parsedItems) {
+            const normSpoken = spoken.name.toLowerCase();
+            const existingInCart = next.findIndex(
+              (c) =>
+                c.item.name.toLowerCase() === normSpoken ||
+                c.item.name.toLowerCase().includes(normSpoken)
+            );
+            if (existingInCart >= 0) {
+              next[existingInCart] = {
+                ...next[existingInCart],
+                qty: Math.min(99, next[existingInCart].qty + spoken.qty),
+              };
+              continue;
+            }
+            const catalogMatch = catalogItems.find(
+              (c) =>
+                c.name.toLowerCase() === normSpoken ||
+                c.name.toLowerCase().includes(normSpoken)
+            );
+            if (catalogMatch) {
+              next.unshift({ item: catalogMatch, qty: spoken.qty, pinnedStore: 'auto', checked: false });
+            } else {
+              const blankPrices: Record<string, StorePricingEntry> = {};
+              allStoreList.forEach((st) => {
+                blankPrices[st.id] = {
+                  basePrice: 0,
+                  loyaltyPrice: 0,
+                  storeBrandName: `${st.storeBrandPrefix || st.shortName} ${spoken.name}`,
+                  storeBrandPrice: 0,
+                  inStock: true,
+                };
+              });
+              const created: GroceryCatalogItem = {
+                id: `voice-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                name: spoken.name,
+                category: spoken.category,
+                unit: spoken.unit,
+                prices: blankPrices,
+              };
+              newlyCreatedCatalog.push(created);
+              next.unshift({ item: created, qty: spoken.qty, pinnedStore: 'auto', checked: false });
+            }
+          }
+          return next;
+        });
+
+        if (newlyCreatedCatalog.length > 0) {
+          setCatalogItems((prev) => [...newlyCreatedCatalog, ...prev]);
+        }
+
+        setVoiceFeedback(
+          `Added ${parsedItems.length} ${parsedItems.length === 1 ? 'item' : 'items'} from voice: "${transcript}"`
+        );
+        window.setTimeout(() => setVoiceFeedback(null), 5000);
+      };
+
+      recognition.onerror = () => {
+        setIsVoiceListening(false);
+        setVoiceFeedback('Microphone access was blocked or timed out. Check browser mic permissions.');
+        window.setTimeout(() => setVoiceFeedback(null), 4000);
+      };
+
+      recognition.onend = () => {
+        setIsVoiceListening(false);
+      };
+
+      recognition.start();
+    } catch {
+      setIsVoiceListening(false);
+      setVoiceFeedback('Could not start voice input on this device.');
+    }
+  };
+
+  // 1-Tap Complete Trip checkout logger (Shop Mode -> Spending & Inflation Insights)
+  const handleCompleteShopModeTrip = (payload: CompleteTripPayload) => {
+    const prevCart = [...cart];
+    const prevOos = [...outOfStockIds];
+    const prevWeights = { ...itemWeights };
+
+    const record: CompletedTripRecord = {
+      id: `trip-${Date.now()}`,
+      completedAt: new Date().toISOString(),
+      storeId: payload.storeId,
+      storeName: payload.storeName,
+      projectedTotal: payload.projectedTotal,
+      actualTotal: payload.actualTotal,
+      estimatedSavings: payload.estimatedSavings,
+      itemCount: payload.items.length,
+      items: payload.items,
+    };
+
+    setCompletedTrips((prev) => [record, ...prev].slice(0, 100));
+
+    if (payload.clearChecked) {
+      const oosSet = new Set(outOfStockIds);
+      // Keep Out-of-Stock items unchecked for next trip; remove checked available items
+      setCart((prev) => prev.filter((entry) => !entry.checked || oosSet.has(entry.item.id)));
+      setItemWeights({});
+      setOutOfStockIds([]);
+    }
+
+    setInStoreShopMode(false);
+    setOpenSections((prev) => ({ ...prev, insights: true }));
+
+    triggerUndoToast(
+      `Logged $${payload.actualTotal.toFixed(2)} trip at ${payload.storeName}`,
+      () => {
+        setCompletedTrips((prev) => prev.filter((t) => t.id !== record.id));
+        setCart(prevCart);
+        setOutOfStockIds(prevOos);
+        setItemWeights(prevWeights);
+      }
+    );
   };
 
   // Shopping List Manager helpers (load, merge, and estimate best total for any saved list)
@@ -2171,10 +2626,16 @@ export default function App() {
     newItems: CartEntry[],
     targetBudget?: number | null
   ) => {
+    const prevCart = [...cart];
     setCart(newItems);
     setEditingItemId(null);
     if (targetBudget !== undefined) {
       setMaxBudget(targetBudget);
+    }
+    if (prevCart.length > 0) {
+      triggerUndoToast(`Loaded saved list (${newItems.length} items)`, () => {
+        setCart(prevCart);
+      });
     }
   };
 
@@ -3873,9 +4334,9 @@ export default function App() {
   const checkedCount = cart.filter((c) => c.checked).length;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAFAFA] text-slate-900 pb-24 md:pb-0">
+    <div className="min-h-screen flex flex-col bg-[#FAFAFA] dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-24 md:pb-0 transition-colors">
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 px-3.5 sm:px-6 py-2 sm:py-3.5">
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3.5 sm:px-6 py-2 sm:py-3.5">
         <div className="max-w-[1360px] mx-auto flex items-center justify-between gap-3 sm:gap-8">
           {/* Zone 1: Single text element wordmark */}
           <a
@@ -3884,19 +4345,19 @@ export default function App() {
               e.preventDefault();
               setActiveSection('comparator');
             }}
-            className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0"
           >
             CartScout
           </a>
 
           {/* Zone 2: Concise Single-Line Nav Links */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
             <button
               type="button"
               onClick={() => setActiveSection('comparator')}
-              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+              className={`hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
                 activeSection === 'comparator'
-                  ? 'text-slate-900 underline underline-offset-8 decoration-2 decoration-emerald-700'
+                  ? 'text-slate-900 dark:text-white underline underline-offset-8 decoration-2 decoration-emerald-700 dark:decoration-emerald-500'
                   : ''
               }`}
             >
@@ -3905,9 +4366,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveSection('shopping_lists')}
-              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+              className={`hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
                 activeSection === 'shopping_lists'
-                  ? 'text-slate-900 underline underline-offset-8 decoration-2 decoration-emerald-700'
+                  ? 'text-slate-900 dark:text-white underline underline-offset-8 decoration-2 decoration-emerald-700 dark:decoration-emerald-500'
                   : ''
               }`}
             >
@@ -3916,9 +4377,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => openRecipeReceiptStudio('recipes')}
-              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+              className={`hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
                 activeSection === 'recipes_receipts'
-                  ? 'text-slate-900 underline underline-offset-8 decoration-2 decoration-emerald-700'
+                  ? 'text-slate-900 dark:text-white underline underline-offset-8 decoration-2 decoration-emerald-700 dark:decoration-emerald-500'
                   : ''
               }`}
             >
@@ -3927,9 +4388,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveSection('catalog')}
-              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+              className={`hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
                 activeSection === 'catalog'
-                  ? 'text-slate-900 underline underline-offset-8 decoration-2 decoration-emerald-700'
+                  ? 'text-slate-900 dark:text-white underline underline-offset-8 decoration-2 decoration-emerald-700 dark:decoration-emerald-500'
                   : ''
               }`}
             >
@@ -3938,9 +4399,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveSection('visualizer')}
-              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+              className={`hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
                 activeSection === 'visualizer'
-                  ? 'text-slate-900 underline underline-offset-8 decoration-2 decoration-emerald-700'
+                  ? 'text-slate-900 dark:text-white underline underline-offset-8 decoration-2 decoration-emerald-700 dark:decoration-emerald-500'
                   : ''
               }`}
             >
@@ -3949,9 +4410,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveSection('advisor')}
-              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+              className={`hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
                 activeSection === 'advisor'
-                  ? 'text-slate-900 underline underline-offset-8 decoration-2 decoration-emerald-700'
+                  ? 'text-slate-900 dark:text-white underline underline-offset-8 decoration-2 decoration-emerald-700 dark:decoration-emerald-500'
                   : ''
               }`}
             >
@@ -3960,9 +4421,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveSection('guide_changelog')}
-              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+              className={`hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
                 activeSection === 'guide_changelog'
-                  ? 'text-slate-900 underline underline-offset-8 decoration-2 decoration-emerald-700'
+                  ? 'text-slate-900 dark:text-white underline underline-offset-8 decoration-2 decoration-emerald-700 dark:decoration-emerald-500'
                   : ''
               }`}
             >
@@ -3970,8 +4431,33 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Zone 3: Primary Action Buttons (Install PWA + Cloud Sync + Barcode + Fetch Online + Scan Tag) */}
+          {/* Zone 3: Primary Action Buttons (Dark Mode + Loyalty Cards + Install PWA + Cloud Sync + Barcode + Fetch Online + Scan Tag) */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setDarkMode((d) => !d)}
+              aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="inline-flex items-center justify-center min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 px-2 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors shrink-0 cursor-pointer"
+            >
+              {darkMode ? (
+                <Sun className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-amber-400" />
+              ) : (
+                <Moon className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-slate-600" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowLoyaltyWallet(true)}
+              aria-label="Open Loyalty Card Barcode Wallet"
+              title="Loyalty Card Barcode Wallet (ValuCard, MVP, Kroger Plus)"
+              className="inline-flex items-center justify-center gap-1 min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 px-2 sm:px-2.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <CreditCard className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-700 dark:text-emerald-400" />
+              <span className="hidden 2xl:inline">Cards</span>
+            </button>
+
             <PWAInstallButton />
 
             <button
@@ -3979,12 +4465,12 @@ export default function App() {
               onClick={() => setShowCloudSyncDrawer(true)}
               aria-label="Cloud Sync, Household & Backup"
               title="Cloud Sync, Household Live Cart & Full Backup/Restore"
-              className="relative inline-flex items-center justify-center gap-1 min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 px-2 sm:px-2.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="relative inline-flex items-center justify-center gap-1 min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 px-2 sm:px-2.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Cloud className={`w-4 h-4 sm:w-3.5 sm:h-3.5 ${activeHouseholdId || isCloudSignedIn ? 'text-emerald-700' : 'text-slate-600'}`} />
+              <Cloud className={`w-4 h-4 sm:w-3.5 sm:h-3.5 ${activeHouseholdId || isCloudSignedIn ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-600 dark:text-slate-300'}`} />
               <span className="hidden xl:inline">{activeHouseholdId ? 'Synced' : 'Cloud'}</span>
               {(activeHouseholdId || isCloudSignedIn) && (
-                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white" />
+                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900" />
               )}
             </button>
 
@@ -4090,17 +4576,17 @@ export default function App() {
             ) &&
             !isRefreshingPrices &&
             !fetchingItemId
-              ? 'bg-amber-50 border-amber-200 text-amber-950'
-              : 'bg-emerald-50/90 border-emerald-200 text-emerald-950'
+              ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-900 text-amber-950 dark:text-amber-200'
+              : 'bg-emerald-50/90 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-900 text-emerald-950 dark:text-emerald-200'
           }`}
         >
           <div className="max-w-[1360px] mx-auto space-y-2">
             <div className="flex items-start sm:items-center justify-between gap-2 text-xs font-medium">
               <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
                 {isRefreshingPrices || fetchingItemId ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700 shrink-0 mt-0.5 sm:mt-0" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
                 ) : (
-                  <Globe className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5 sm:mt-0" />
+                  <Globe className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
                 )}
                 <span className="leading-snug break-words">
                   {priceStatusMessage ||
@@ -4118,7 +4604,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setShowOnlineSources((v) => !v)}
-                      className="px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-white border border-emerald-300 rounded-md hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
+                      className="px-2.5 py-1 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 rounded-md hover:bg-emerald-100 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
                     >
                       {showOnlineSources
                         ? `Hide (${onlineSources.length})`
@@ -4154,7 +4640,7 @@ export default function App() {
                     type="button"
                     onClick={() => setPriceStatusMessage(null)}
                     aria-label="Dismiss status banner"
-                    className="w-7 h-7 flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-md cursor-pointer"
+                    className="w-7 h-7 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-md cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -4163,9 +4649,9 @@ export default function App() {
             </div>
 
             {dataMode === 'online' && showOnlineSources && onlineSources.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-emerald-200/70">
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-emerald-200/70 dark:border-emerald-900">
                 {lastOnlineSyncAt && (
-                  <span className="text-[11px] font-mono text-slate-500 mr-1">
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mr-1">
                     Updated{' '}
                     {new Date(lastOnlineSyncAt).toLocaleTimeString([], {
                       hour: '2-digit',
@@ -4182,7 +4668,7 @@ export default function App() {
                       href={safeUri}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white hover:bg-emerald-50 hover:text-emerald-900 border border-slate-200 hover:border-emerald-300 rounded-md transition-colors max-w-[240px]"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-slate-800 hover:text-emerald-900 dark:hover:text-emerald-300 border border-slate-200 dark:border-slate-700 hover:border-emerald-300 rounded-md transition-colors max-w-[240px]"
                     >
                       <span className="truncate">{src.title}</span>
                       <ExternalLink className="w-3 h-3 shrink-0 text-slate-400" />
@@ -4197,7 +4683,7 @@ export default function App() {
 
       {/* ZIP Code & Shopping Mode Control Strip (Always shown on desktop; on mobile shown only on main List tab so bottom-nav tabs open immediately at the top) */}
       <section
-        className={`bg-white border-b border-slate-200 px-3.5 sm:px-6 py-2.5 sm:py-5 ${
+        className={`bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3.5 sm:px-6 py-2.5 sm:py-5 ${
           activeSection === 'comparator' ? 'block' : 'hidden md:block'
         }`}
       >
@@ -4205,8 +4691,8 @@ export default function App() {
           {/* Compact 1-Row Mobile Location, Mode & Setup Toggle Bar (Keeps Cart Above the Fold) */}
           <div className="md:hidden flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <div className="text-xs font-bold text-slate-900 truncate flex items-center gap-1.5">
-                <MapPin className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+              <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
                 <span className="truncate">
                   {currentRegion.streetAddress
                     ? `${currentRegion.streetAddress} · ${currentRegion.zip}`
@@ -5114,6 +5600,8 @@ export default function App() {
                 item: row.item,
                 qty: row.qty,
                 checked: row.checked,
+                outOfStock: outOfStockIds.includes(row.item.id),
+                weightLbs: itemWeights[row.item.id],
                 assignedStoreId: targetStore,
                 assignedStoreName: getStoreMeta(targetStore).shortName,
                 unitPrice: unitP,
@@ -5132,11 +5620,33 @@ export default function App() {
             zipCode={currentRegion.zip}
             strategyMode={strategyMode === 'go_individually' ? 'split_store' : 'best_overall'}
             maxBudget={maxBudget}
+            estimatedTripSavings={
+              strategyMode === 'go_individually'
+                ? pricingAnalysis.totalSavingsOverWorstSingle
+                : pricingAnalysis.singleStoreSpread
+            }
+            storeAisleOrders={storeAisleOrders}
+            stockUpTargets={stockUpTargets}
+            loyaltyCardCount={loyaltyCards.length}
+            onUpdateStoreAisleOrder={(storeKey, nextOrder) =>
+              setStoreAisleOrders((prev) => ({ ...prev, [storeKey]: nextOrder }))
+            }
+            onResetStoreAisleOrder={(storeKey) =>
+              setStoreAisleOrders((prev) => {
+                const next = { ...prev };
+                delete next[storeKey];
+                return next;
+              })
+            }
             onToggleChecked={toggleItemChecked}
+            onToggleOutOfStock={toggleOutOfStock}
+            onSetItemWeight={handleSetItemWeight}
             onUpdateQty={updateQty}
             onQuickSavePrice={(itemId, storeId, newPrice) =>
               saveQuickCellPrice(itemId, storeId, newPrice.toFixed(2))
             }
+            onOpenLoyaltyWallet={() => setShowLoyaltyWallet(true)}
+            onCompleteTrip={handleCompleteShopModeTrip}
             onExitShopMode={() => setInStoreShopMode(false)}
           />
         )}
@@ -5144,18 +5654,25 @@ export default function App() {
         {activeSection === 'comparator' && !inStoreShopMode && (
           <div className="space-y-3 sm:space-y-4">
             {/* Quick Collapsible Layout Controls Bar */}
-            <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide shrink-0 mr-1">
+                <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wide shrink-0 mr-1">
                   Sections:
                 </span>
                 {(
                   [
                     { key: 'budget', label: 'Budget' },
                     { key: 'scoreboard', label: 'Stores' },
+                    {
+                      key: 'insights',
+                      label:
+                        stockUpHits.length > 0
+                          ? `Insights (${stockUpHits.length} Deals)`
+                          : 'Insights',
+                    },
                     { key: 'distance_map', label: 'Map' },
                     { key: 'list_builder', label: '+ Add Items' },
-                    { key: 'grocery_list', label: `List (${cart.length})` },
+                    { key: 'grocery_list', label: `List (${activeTripCart.length})` },
                     { key: 'strategy_receipt', label: 'Receipt' },
                     { key: 'store_directory', label: 'Addresses' },
                   ] as Array<{ key: CollapsibleSectionKey; label: string }>
@@ -5168,8 +5685,8 @@ export default function App() {
                       onClick={() => toggleSection(tab.key)}
                       className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         active
-                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                          : 'bg-slate-50 text-slate-500 border-slate-200 hover:text-slate-800'
+                          ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:text-slate-800 dark:hover:text-slate-200'
                       }`}
                     >
                       {tab.label}
@@ -5181,8 +5698,17 @@ export default function App() {
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
+                  onClick={() => setShowLoyaltyWallet(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors cursor-pointer whitespace-nowrap"
+                  title="Open Loyalty Card Barcode Wallet"
+                >
+                  <CreditCard className="w-3 h-3" />
+                  <span>Wallet{loyaltyCards.length > 0 ? ` (${loyaltyCards.length})` : ''}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={setCompactSectionsView}
-                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
                   title="Collapse summary panels to focus directly on your grocery list"
                 >
                   Compact
@@ -5190,13 +5716,69 @@ export default function App() {
                 <button
                   type="button"
                   onClick={setExpandAllSections}
-                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
                   title="Expand all sections"
                 >
                   Expand All
                 </button>
               </div>
             </div>
+
+            {/* Active Stock-Up Target Deal Banner (Appears automatically whenever an item hits your target price) */}
+            {stockUpHits.length > 0 && (
+              <div className="rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <Target className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  <div className="text-xs text-emerald-950 dark:text-emerald-100">
+                    <span className="font-bold">
+                      {stockUpHits.length} Stock-Up{' '}
+                      {stockUpHits.length === 1 ? 'Deal Hit' : 'Deals Hit'}:
+                    </span>{' '}
+                    {stockUpHits
+                      .slice(0, 3)
+                      .map(
+                        (h) =>
+                          `${h.itemName} $${h.currentBestPrice.toFixed(2)} at ${h.storeName} (target ≤ $${h.targetPrice.toFixed(2)})`
+                      )
+                      .join(' · ')}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOpenSections((prev) => ({ ...prev, insights: true }))}
+                  className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:underline shrink-0 cursor-pointer"
+                >
+                  Manage Targets
+                </button>
+              </div>
+            )}
+
+            {/* Personal Spending, Inflation & Stock-Up Insights (Collapsible) */}
+            <CollapsibleSection
+              title="Spending, Inflation & Stock-Up Insights"
+              subtitle="Monthly spend vs. budget, staple price creep, target price alerts & completed checkout history"
+              icon={<TrendingUp className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />}
+              summary={
+                <span className="font-mono">
+                  {completedTrips.length} trips · {stockUpHits.length} stock-up hits
+                </span>
+              }
+              isOpen={openSections.insights}
+              onToggle={() => toggleSection('insights')}
+            >
+              <SpendingInsightsView
+                completedTrips={completedTrips}
+                savedReceipts={savedReceiptsForInsights}
+                maxBudget={maxBudget}
+                cartItems={cart.map((c) => ({ item: c.item, qty: c.qty }))}
+                stockUpTargets={stockUpTargets}
+                stockUpHits={stockUpHits}
+                onSetStockUpTarget={handleSetStockUpTarget}
+                onDeleteTrip={(tripId) =>
+                  setCompletedTrips((prev) => prev.filter((t) => t.id !== tripId))
+                }
+              />
+            </CollapsibleSection>
 
             {/* Maximum Trip Budget Guardrail & Over-Budget Alert Banner (Collapsible) */}
             <CollapsibleSection
@@ -5579,11 +6161,34 @@ export default function App() {
 
                     <button
                       type="button"
+                      onClick={handleToggleVoiceAdd}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        isVoiceListening
+                          ? 'bg-red-600 text-white border-red-600'
+                          : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
+                      }`}
+                      title="Speak grocery items aloud (e.g. '2 gallons whole milk, 3 lb chicken breast, eggs')"
+                    >
+                      {isVoiceListening ? (
+                        <>
+                          <MicOff className="w-3.5 h-3.5" />
+                          <span>Stop Listening</span>
+                        </>
+                      ) : (
+                        <>
+                          <Mic className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                          <span>Voice Add</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => setShowBulkPastePanel((v) => !v)}
                       className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         showBulkPastePanel
                           ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
                       }`}
                     >
                       <FileText className="w-3.5 h-3.5" />
@@ -5591,6 +6196,19 @@ export default function App() {
                     </button>
                   </div>
                 </div>
+
+                {voiceFeedback && (
+                  <div className="px-3 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs font-medium text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-2">
+                    <span>{voiceFeedback}</span>
+                    <button
+                      type="button"
+                      onClick={() => setVoiceFeedback(null)}
+                      className="text-emerald-700 dark:text-emerald-400 hover:underline text-[11px] cursor-pointer shrink-0"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
 
                 {/* Single-Item Add Form with Quantity, Size/Unit & Category */}
                 <form
@@ -5605,8 +6223,25 @@ export default function App() {
                       onChange={(e) => setNewItemName(e.target.value)}
                       placeholder="Item name (e.g., Almond Milk, Bacon, Apples)..."
                       aria-label="Grocery item name"
-                      className="w-full pl-9 pr-3 py-2.5 sm:py-2 text-base sm:text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-600"
+                      className="w-full pl-9 pr-10 py-2.5 sm:py-2 text-base sm:text-sm bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-emerald-600"
                     />
+                    <button
+                      type="button"
+                      onClick={handleToggleVoiceAdd}
+                      aria-label={isVoiceListening ? 'Stop voice input' : 'Speak grocery items'}
+                      title="Speak grocery items to add"
+                      className={`absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+                        isVoiceListening
+                          ? 'bg-red-600 text-white'
+                          : 'text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {isVoiceListening ? (
+                        <MicOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Mic className="w-3.5 h-3.5" />
+                      )}
+                    </button>
                   </div>
 
                   <div className="col-span-1 sm:col-span-2">
@@ -6329,8 +6964,10 @@ export default function App() {
 
               {/* High-Density Editable Item Comparison Table (Collapsible) */}
               <CollapsibleSection
-                title={`Your Editable Grocery List (${cart.length} items · ${cart.reduce((s, e) => s + e.qty, 0)} units)`}
-                icon={<ShoppingCart className="w-4 h-4 text-emerald-700" />}
+                title={`Your Editable Grocery List (${activeTripCart.length} needed${
+                  snoozedCartEntries.length > 0 ? ` · ${snoozedCartEntries.length} at home` : ''
+                } · ${activeTripCart.reduce((s, e) => s + e.qty, 0)} units)`}
+                icon={<ShoppingCart className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />}
                 summary={
                   <span className="font-mono">
                     {strategyMode === 'best_overall'
@@ -6342,15 +6979,53 @@ export default function App() {
                 onToggle={() => toggleSection('grocery_list')}
                 flush
               >
-                <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 space-y-3">
+                {/* Pre-Trip "Already Have at Home" Pantry Snooze Tray */}
+                {snoozedCartEntries.length > 0 && (
+                  <div className="px-4 sm:px-5 py-2.5 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5">
+                        <Home className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                        <span>
+                          Already Have at Home ({snoozedCartEntries.length} snoozed from today&apos;s
+                          total)
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setHaveAtHomeIds([])}
+                        className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                      >
+                        Restore All
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {snoozedCartEntries.map((entry) => (
+                        <button
+                          key={`snoozed-${entry.item.id}`}
+                          type="button"
+                          onClick={() => toggleHaveAtHome(entry.item.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:border-emerald-400 cursor-pointer"
+                          title="Tap to add back to today's shopping trip"
+                        >
+                          <span className="line-through text-slate-400">{entry.item.name}</span>
+                          <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                            + Need
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <p className="text-xs text-slate-500">
-                        Sort by <span className="font-semibold text-slate-700">Total Cost Impact</span> or{' '}
-                        <span className="font-semibold text-slate-700">Cheapest Per Item</span> to spot your biggest savings opportunities, or tap any price to edit.
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Sort by <span className="font-semibold text-slate-700 dark:text-slate-200">Total Cost Impact</span> or{' '}
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">Cheapest Per Item</span>, tap any price to edit, or tap the Home icon to snooze items you already have.
                       </p>
                       {priceStatusMessage && (
-                        <p className="text-xs font-medium text-emerald-700 mt-1">
+                        <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400 mt-1">
                           {priceStatusMessage}
                         </p>
                       )}
@@ -7161,6 +7836,16 @@ export default function App() {
                                 </button>
                                 <button
                                   type="button"
+                                  onClick={() => toggleHaveAtHome(item.id)}
+                                  aria-label={`Snooze ${item.name} as already have at home`}
+                                  title="Already have at home — snooze from this trip without deleting"
+                                  className="px-2.5 min-h-[40px] text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Home className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                                  <span>Have</span>
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() =>
                                     startEditingRow({
                                       item,
@@ -7905,6 +8590,15 @@ export default function App() {
                                     ) : (
                                       <Camera className="w-3.5 h-3.5" />
                                     )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleHaveAtHome(item.id)}
+                                    title="Already have at home — snooze from this trip without deleting"
+                                    aria-label={`Snooze ${item.name} as already have at home`}
+                                    className="p-1.5 text-slate-500 hover:text-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 rounded-md transition-colors cursor-pointer"
+                                  >
+                                    <Home className="w-3.5 h-3.5" />
                                   </button>
                                   <button
                                     type="button"
@@ -8957,8 +9651,17 @@ export default function App() {
         onCloudUserChange={(u) => setIsCloudSignedIn(Boolean(u))}
       />
 
+      <LoyaltyWalletModal
+        isOpen={showLoyaltyWallet}
+        onClose={() => setShowLoyaltyWallet(false)}
+        cards={loyaltyCards}
+        onSaveCards={setLoyaltyCards}
+      />
+
+      <UndoToast toast={undoToast} onDismiss={() => setUndoToast(null)} />
+
       {/* Quiet Footer */}
-      <footer className="bg-white border-t border-slate-200 px-4 sm:px-6 py-5 mt-8 sm:mt-12">
+      <footer className="bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-5 mt-8 sm:mt-12">
         <div className="max-w-[1360px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
           <div className="text-center sm:text-left">
             CartScout Regional Grocery Price Optimizer · Comparing Food City, Food Lion, and Walmart by ZIP Code
@@ -9134,7 +9837,7 @@ export default function App() {
       {/* Fixed Mobile Bottom Thumb Navigation & Quick-Scan Bar */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] grid grid-cols-6 gap-1 shadow-lg"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] grid grid-cols-6 gap-1 shadow-lg"
       >
         <button
           type="button"

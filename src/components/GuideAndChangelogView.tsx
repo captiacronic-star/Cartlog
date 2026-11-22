@@ -20,6 +20,8 @@ import {
   ScanBarcode,
   Cloud,
   ChevronsDownUp,
+  Mic,
+  CreditCard,
 } from 'lucide-react';
 
 interface GuideAndChangelogViewProps {
@@ -68,6 +70,22 @@ interface ChangelogRelease {
 }
 
 const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: 'v3.5.0',
+    date: 'November 22, 2026',
+    category: 'Mobile & UX',
+    headline:
+      'Voice-to-List Add, Custom Aisle Order, Complete Trip Checkout, Scale Weight, Spending/Inflation Insights, Loyalty Wallet & Dark Mode',
+    summary:
+      'Added 10 high-speed shopping and savings upgrades across Compare and In-Store Shop Mode—including hands-free voice entry, per-store aisle ordering, scale weight math, Out-of-Stock carryover, personal inflation & stock-up alerts, scannable loyalty barcodes, pre-trip pantry snoozing, Dark Mode, and 5-second Undo.',
+    highlights: [
+      'Voice-to-List Quick Add: Tap the microphone in Quick Add and speak naturally ("2 gallons whole milk, 3 lb chicken breast, a dozen eggs") to parse quantities, units, and categories straight into your list.',
+      'In-Store Shop Mode Power Tools: Customize aisle walk order per store, calculate exact produce/meat scale weights (e.g. 2.42 lb × $/lb), mark items Out of Stock so they stay saved for your next trip, and tap Complete Trip to log actual register spend vs. projection.',
+      'Spending, Inflation & Stock-Up Insights: Chart monthly grocery spend from completed trips and scanned receipts, monitor staple price creep over time, and set personal Stock-Up Target Prices that trigger instant deal alerts.',
+      'Loyalty Card Barcode Wallet & Pre-Trip Pantry Check: Store Food City ValuCard, Food Lion MVP, Kroger Plus, or custom card numbers locally as real scannable Code-128 barcodes for checkout, and snooze items you "Already Have at Home" without deleting them from your recurring list.',
+      'Dark Mode & 5-Second Undo Toast: Toggle battery-friendly Dark Mode from the header and recover instantly from accidental item deletes, checked clears, list clears, or trip completions.',
+    ],
+  },
   {
     version: 'v3.4.0',
     date: 'November 22, 2026',
@@ -514,6 +532,65 @@ export default function GuideAndChangelogView({
       onAction: () => onOpenSection('comparator'),
       icon: <Cloud className="w-4 h-4 text-emerald-700" />,
     },
+    {
+      stepNumber: '11. Voice-to-List & Pre-Trip Pantry Check',
+      title: 'Speak Grocery Items Hands-Free & Snooze Pantry Staples',
+      subtitle: 'Web Speech voice parser & "Already Have at Home" snooze',
+      summary:
+        'Build your weekly list hands-free while checking the fridge, and snooze items you already have in the kitchen without erasing your recurring template.',
+      bullets: [
+        'Tap "Voice Add" or the mic icon in Quick Add and speak naturally (e.g. "2 gallons whole milk, 3 lb chicken breast, a dozen eggs") to add multiple items with parsed quantities and units.',
+        'Before heading out, tap the Home ("Have") icon on any item in your basket to snooze it into the "Already Have at Home" tray—excluded from today\'s totals and Shop Mode until you tap "+ Need".',
+      ],
+      actionLabel: 'Open List & Quick Add',
+      onAction: () => onOpenSection('comparator'),
+      icon: <Mic className="w-4 h-4 text-emerald-700" />,
+    },
+    {
+      stepNumber: '12. Shop Mode Aisle Order, Scale, OOS & Checkout',
+      title: 'Walk Your Store Layout, Weigh Produce & Log Register Totals',
+      subtitle: 'Custom store aisles, scale weight math & Out-of-Stock carryover',
+      summary:
+        'Customize Shop Mode to match each store\'s exact aisle layout, calculate exact scale weights, carry over Out-of-Stock items, and log actual checkout totals.',
+      bullets: [
+        'In Shop Mode, tap "Aisle Order" to move categories up or down per store (saved automatically for Food City, Food Lion, Walmart, or custom stores).',
+        'Tap "Scale" on produce or meat to enter exact scale weight (e.g. 2.42 lb × $2.99/lb), and tap "Out of Stock" to move unavailable items into the Next-Trip tray.',
+        'At the register, tap "Complete Trip" to record what you actually paid vs. CartScout\'s estimate and clear checked items while keeping Out-of-Stock items saved.',
+      ],
+      actionLabel: 'Go to List & Shop Mode',
+      onAction: () => onOpenSection('comparator'),
+      icon: <TrendingUp className="w-4 h-4 text-emerald-700" />,
+    },
+    {
+      stepNumber: '13. Spending, Inflation & Stock-Up Target Alerts',
+      title: 'Track Monthly Spend, Staple Inflation & Buy-Now Targets',
+      subtitle: 'Personal checkout analytics & stock-up price alerts',
+      summary:
+        'See how your grocery budget trends month-to-month, catch quiet shelf price creep on recurring staples, and get alerted when a staple hits your buy-now target.',
+      bullets: [
+        'Open the collapsible "Insights" section in the Compare view to view your 30-day spend, monthly bar chart, and actual-vs-projected register accuracy.',
+        'Set Stock-Up Target Prices (e.g. Chicken Breast ≤ $2.49) to automatically trigger a green Stock-Up Deal alert whenever any active store meets or beats your target.',
+        'Log 2+ trips or receipts with matching items to surface staple price increases or drops in the Personal Inflation Tracker.',
+      ],
+      actionLabel: 'Open Insights in Compare View',
+      onAction: () => onOpenSection('comparator'),
+      icon: <DollarSign className="w-4 h-4 text-emerald-700" />,
+    },
+    {
+      stepNumber: '14. Loyalty Card Wallet, Dark Mode & 5-Second Undo',
+      title: 'Scan Loyalty Barcodes at Checkout, Dark Mode & Instant Undo',
+      subtitle: 'Local Code-128 rewards cards & accidental-delete protection',
+      summary:
+        'Scan rewards cards straight from CartScout without switching apps, switch to battery-friendly Dark Mode, and undo accidental deletions in one tap.',
+      bullets: [
+        'Tap the Cards / Wallet icon in the header or Shop Mode to store your Food City ValuCard, Food Lion MVP, Kroger Plus, or custom rewards numbers as crisp, high-contrast scannable barcodes.',
+        'Tap the Moon / Sun icon in the header to toggle Light and Dark Mode (barcode scan cards always stay bright white for optical checkout scanners).',
+        'Deleting an item, clearing checked items, clearing a list, loading a saved list, or completing a trip triggers a 5-second Undo bar at the bottom of the screen.',
+      ],
+      actionLabel: 'Return to Workspace Header',
+      onAction: () => onOpenSection('comparator'),
+      icon: <CreditCard className="w-4 h-4 text-emerald-700" />,
+    },
   ];
 
   const filteredGuideSteps = guideSteps.filter((step) => {
@@ -557,22 +634,24 @@ export default function GuideAndChangelogView({
       className="space-y-4 sm:space-y-6"
     >
       {/* Top Control Header */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1">
-          <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className="font-semibold text-emerald-800">CartScout Documentation</span>
+          <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="font-semibold text-emerald-800 dark:text-emerald-400">
+              CartScout Documentation
+            </span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono font-semibold text-slate-700">
-              Current Release v3.4.0
+            <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+              Current Release v3.5.0
             </span>
             <span aria-hidden="true">·</span>
             <span>Updated Nov 22, 2026</span>
           </div>
-          <h2 className="text-lg sm:text-xl font-bold text-slate-900">
+          <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">
             How to Use Guide &amp; Release Changelog
           </h2>
-          <p className="text-xs text-slate-600 max-w-2xl leading-relaxed">
-            Step-by-step walkthrough for live online pricing, Offline Temp Fill, collapsible sections, In-Store Shop Mode, UPC barcode scanning, Cloud Household Sync, and every CartScout release.
+          <p className="text-xs text-slate-600 dark:text-slate-400 max-w-2xl leading-relaxed">
+            Step-by-step walkthrough for live online pricing, Voice Add, Offline Temp Fill, collapsible sections, In-Store Shop Mode, Spending &amp; Inflation Insights, Loyalty Barcodes, Dark Mode, Cloud Sync, and every CartScout release.
           </p>
         </div>
 
@@ -586,22 +665,22 @@ export default function GuideAndChangelogView({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search guide or updates..."
               aria-label="Search guide or changelog"
-              className="w-full pl-9 sm:pl-8 pr-3 py-2 sm:py-1.5 text-base sm:text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              className="w-full pl-9 sm:pl-8 pr-3 py-2 sm:py-1.5 text-base sm:text-xs bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
             />
           </div>
 
           {/* Segmented Mode Switcher */}
-          <div className="grid grid-cols-2 sm:flex items-center gap-1 p-1 bg-slate-100 rounded-lg w-full sm:w-auto">
+          <div className="grid grid-cols-2 sm:flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg w-full sm:w-auto">
             <button
               type="button"
               onClick={() => setActiveTab('guide')}
               className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 min-h-[40px] sm:min-h-0 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                 activeTab === 'guide'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              <BookOpen className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+              <BookOpen className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
               <span>Guide ({guideSteps.length})</span>
             </button>
             <button
@@ -609,11 +688,11 @@ export default function GuideAndChangelogView({
               onClick={() => setActiveTab('changelog')}
               className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 min-h-[40px] sm:min-h-0 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                 activeTab === 'changelog'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              <History className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+              <History className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
               <span>Changelog ({CHANGELOG_RELEASES.length})</span>
             </button>
           </div>
@@ -624,7 +703,7 @@ export default function GuideAndChangelogView({
       {activeTab === 'guide' && (
         <div className="space-y-4">
           {filteredGuideSteps.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-6 text-center text-xs text-slate-500">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 text-center text-xs text-slate-500 dark:text-slate-400">
               No guide steps match &ldquo;{searchQuery}&rdquo;. Try clearing your search.
             </div>
           ) : (
@@ -632,11 +711,11 @@ export default function GuideAndChangelogView({
               {filteredGuideSteps.map((step) => (
                 <div
                   key={step.stepNumber}
-                  className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col justify-between space-y-4"
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col justify-between space-y-4"
                 >
                   <div className="space-y-3">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs text-slate-500">
-                      <span className="font-semibold text-emerald-800 flex items-center gap-1.5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-semibold text-emerald-800 dark:text-emerald-400 flex items-center gap-1.5">
                         {step.icon}
                         <span>{step.stepNumber}</span>
                       </span>
@@ -644,29 +723,29 @@ export default function GuideAndChangelogView({
                     </div>
 
                     <div>
-                      <h3 className="text-base font-bold text-slate-900 leading-snug">
+                      <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 leading-snug">
                         {step.title}
                       </h3>
-                      <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                      <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
                         {step.summary}
                       </p>
                     </div>
 
-                    <ul className="space-y-2 pt-2 border-t border-slate-100 text-xs text-slate-700 leading-relaxed">
+                    <ul className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
                       {step.bullets.map((bullet, idx) => (
                         <li key={idx} className="flex items-start gap-2">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                           <span>{bullet}</span>
                         </li>
                       ))}
                     </ul>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
                     <button
                       type="button"
                       onClick={step.onAction}
-                      className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 active:scale-[0.99] rounded-lg transition-all cursor-pointer"
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 text-xs font-semibold text-white bg-slate-900 dark:bg-emerald-700 hover:bg-slate-800 dark:hover:bg-emerald-600 active:scale-[0.99] rounded-lg transition-all cursor-pointer"
                     >
                       <span>{step.actionLabel}</span>
                       <ArrowRight className="w-3.5 h-3.5" />
@@ -691,8 +770,8 @@ export default function GuideAndChangelogView({
                 onClick={() => setChangelogCategory(cat)}
                 className={`px-3 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
                   changelogCategory === cat
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-white text-slate-600 border border-slate-200 hover:text-slate-900'
+                    ? 'bg-slate-900 dark:bg-emerald-700 text-white'
+                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 {cat}
@@ -702,7 +781,7 @@ export default function GuideAndChangelogView({
 
           {/* Changelog Timeline Cards */}
           {filteredChangelog.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-6 text-center text-xs text-slate-500">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 text-center text-xs text-slate-500 dark:text-slate-400">
               No changelog entries match your filter.
             </div>
           ) : (
@@ -710,45 +789,45 @@ export default function GuideAndChangelogView({
               {filteredChangelog.map((rel, idx) => (
                 <div
                   key={rel.version}
-                  className={`bg-white border rounded-xl p-4 sm:p-5 space-y-3 ${
+                  className={`bg-white dark:bg-slate-900 border rounded-xl p-4 sm:p-5 space-y-3 ${
                     idx === 0 && changelogCategory === 'All' && !searchQuery.trim()
-                      ? 'border-emerald-300'
-                      : 'border-slate-200'
+                      ? 'border-emerald-300 dark:border-emerald-700'
+                      : 'border-slate-200 dark:border-slate-800'
                   }`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span className="font-mono font-bold text-emerald-800">
+                      <span className="font-mono font-bold text-emerald-800 dark:text-emerald-400">
                         {rel.version}
                       </span>
                       {idx === 0 && changelogCategory === 'All' && !searchQuery.trim() && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="font-semibold text-emerald-700">Latest</span>
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-400">Latest</span>
                         </>
                       )}
                       <span aria-hidden="true">·</span>
                       <span>{rel.date}</span>
                       <span aria-hidden="true">·</span>
-                      <span className="font-medium text-slate-700">
+                      <span className="font-medium text-slate-700 dark:text-slate-300">
                         {rel.category}
                       </span>
                     </div>
                   </div>
 
                   <div>
-                    <h3 className="text-base font-bold text-slate-900 leading-snug">
+                    <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 leading-snug">
                       {rel.headline}
                     </h3>
-                    <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
                       {rel.summary}
                     </p>
                   </div>
 
-                  <ul className="pt-2 border-t border-slate-100 space-y-1.5 text-xs text-slate-700 leading-relaxed">
+                  <ul className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
                     {rel.highlights.map((item, itemIdx) => (
                       <li key={itemIdx} className="flex items-start gap-2">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                         <span>{item}</span>
                       </li>
                     ))}
