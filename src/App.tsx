@@ -9557,12 +9557,13 @@ export default function App() {
           />
         )}
 
-        {/* SECTION 4: MULTI-TURN GEMINI CHATBOT (gemini-4-argon, gemini-3.8-flash, gemini-3.1-flash-lite) */}
+        {/* SECTION 4: GROCERY SAVINGS ADVISOR (On-Device AICore for Offline + gemini-3.1-flash-lite for Online) */}
         {activeSection === 'advisor' && (
           <ChatbotDrawer
             zipCode={zipCode}
             regionCity={`${currentRegion.city}, ${currentRegion.state}`}
             cartSummary={chatbotSummaryPayload}
+            dataMode={dataMode}
           />
         )}
 

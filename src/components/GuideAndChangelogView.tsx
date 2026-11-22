@@ -84,6 +84,7 @@ const CHANGELOG_RELEASES: ChangelogRelease[] = [
       'Spending, Inflation & Stock-Up Insights: Chart monthly grocery spend from completed trips and scanned receipts, monitor staple price creep over time, and set personal Stock-Up Target Prices that trigger instant deal alerts.',
       'Loyalty Card Barcode Wallet & Pre-Trip Pantry Check: Store Food City ValuCard, Food Lion MVP, Kroger Plus, or custom card numbers locally as real scannable Code-128 barcodes for checkout, and snooze items you "Already Have at Home" without deleting them from your recurring list.',
       'Dark Mode & 5-Second Undo Toast: Toggle battery-friendly Dark Mode from the header and recover instantly from accidental item deletes, checked clears, list clears, or trip completions.',
+      'On-Device AICore Offline Advisor & Expanded Chat Viewport: Removed gemini-3.8-flash and gemini-4-argon in favor of On-Device AICore (100% local offline cart analysis) paired with Fast Lookup (gemini-3.1-flash-lite), and expanded the mobile conversation thread so chat output is completely visible.',
     ],
   },
   {

@@ -104,15 +104,13 @@ async function generateWithFallback(
   options?: { fastMode?: boolean }
 ) {
   const candidates = Array.from(
-    new Set([preferredModel, 'gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-3.1-flash-lite'])
+    new Set([preferredModel, 'gemini-3.1-flash-lite', 'gemini-4-hydrogen'])
   );
   let lastError: unknown = null;
   for (const modelName of candidates) {
     const nextConfig: Record<string, any> = { ...(params.config || {}) };
     if (options?.fastMode) {
-      if (modelName.startsWith('gemini-2.5')) {
-        nextConfig.thinkingConfig = { thinkingBudget: 0 };
-      } else if (modelName.startsWith('gemini-4')) {
+      if (modelName.startsWith('gemini-4')) {
         nextConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
       }
     }
@@ -301,10 +299,10 @@ function findNearestFromDb(
   };
 }
 
-// 1. Multi-turn Gemini Chatbot Endpoint (supports gemini-4-argon, gemini-3.8-flash, gemini-3.1-flash-lite with automatic fallback)
+// 1. Multi-turn Gemini Chatbot Endpoint (supports gemini-3.1-flash-lite for online lookup; offline queries run on-device via AICore)
 app.post('/api/chat', async (req, res) => {
   try {
-    const { messages, model = 'gemini-3.8-flash', zipCode, cartSummary } = req.body ?? {};
+    const { messages, model = 'gemini-3.1-flash-lite', zipCode, cartSummary } = req.body ?? {};
     if (!Array.isArray(messages) || messages.length === 0) {
       return res.status(400).json({ error: 'A non-empty messages array is required.' });
     }
@@ -323,8 +321,8 @@ app.post('/api/chat', async (req, res) => {
 
     const ai = getAiClient();
 
-    const validModels = ['gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
-    const selectedModel = typeof model === 'string' && validModels.includes(model) ? model : 'gemini-3.8-flash';
+    const validModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
+    const selectedModel = typeof model === 'string' && validModels.includes(model) ? model : 'gemini-3.1-flash-lite';
     const safeZip = typeof zipCode === 'string' ? zipCode.slice(0, 80) : '37919';
     const safeCartSummary = cartSummary ? JSON.stringify(cartSummary).slice(0, 12000) : 'None provided';
 
@@ -382,7 +380,7 @@ Rules:
 4. If any field cannot be read clearly from the image, return null for that field.`;
 
     const ai = getAiClient();
-    const response = await generateWithFallback(ai, 'gemini-3.8-flash', {
+    const response = await generateWithFallback(ai, 'gemini-3.1-flash-lite', {
       contents: [
         {
           role: 'user',
@@ -474,7 +472,7 @@ Rules:
     });
 
     const ai = getAiClient();
-    const response = await generateWithFallback(ai, 'gemini-3.8-flash', {
+    const response = await generateWithFallback(ai, 'gemini-3.1-flash-lite', {
       contents: [{ role: 'user', parts }],
       config: {
         systemInstruction,
@@ -552,7 +550,7 @@ Rules:
 4. Map "category" strictly to one of: "Produce", "Dairy & Eggs", "Meat & Seafood", "Pantry", "Bakery", "Frozen", "Beverages", "Household".`;
 
     const ai = getAiClient();
-    const response = await generateWithFallback(ai, 'gemini-2.5-flash', {
+    const response = await generateWithFallback(ai, 'gemini-3.1-flash-lite', {
       contents: [
         {
           role: 'user',
@@ -571,7 +569,6 @@ Rules:
       ],
       config: {
         systemInstruction,
-        thinkingConfig: { thinkingBudget: 0 },
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -656,7 +653,7 @@ Rules:
     });
 
     const ai = getAiClient();
-    const response = await generateWithFallback(ai, 'gemini-3.8-flash', {
+    const response = await generateWithFallback(ai, 'gemini-3.1-flash-lite', {
       contents: [{ role: 'user', parts }],
       config: {
         systemInstruction,
