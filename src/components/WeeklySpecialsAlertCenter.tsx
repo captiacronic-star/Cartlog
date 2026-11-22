@@ -106,7 +106,7 @@ export default function WeeklySpecialsAlertCenter({
             effectiveCents,
           };
         })
-        .filter((e) => e.effectiveCents > 0);
+        .filter((e) => e.effectiveCents > 0 && e.entry.sourceType !== 'estimated');
 
       if (verifiedEntries.length === 0) return;
 

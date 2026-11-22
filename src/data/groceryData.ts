@@ -31,7 +31,7 @@ export interface StorePricingEntry {
   storeBrandPrice: number;
   promoLabel?: string;
   inStock: boolean;
-  sourceType?: 'manual' | 'receipt' | 'shelf_tag' | 'online';
+  sourceType?: 'manual' | 'receipt' | 'shelf_tag' | 'online' | 'estimated';
   sourceLabel?: string;
   sourceUrl?: string;
   verifiedAt?: string;

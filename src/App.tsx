@@ -38,6 +38,7 @@ import {
   ChevronUp,
   StickyNote,
   Home,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   GROCERY_CATALOG,
@@ -79,6 +80,7 @@ import {
   buildStoreItemSearchUrl,
   getStoreDisplayDomain,
 } from './utils/storeWebsites';
+import { buildTemporaryOfflineEstimate } from './utils/offlineEstimateFiller';
 import ChatbotDrawer from './components/ChatbotDrawer';
 import ImageStudioModal from './components/ImageStudioModal';
 import RecipeAndReceiptStudio from './components/RecipeAndReceiptStudio';
@@ -137,6 +139,7 @@ const STORAGE_KEY_CUSTOM_STORES = 'cartscout_custom_stores_v1';
 const STORAGE_KEY_SELECTED_STORES = 'cartscout_selected_stores_v1';
 const STORAGE_KEY_MAX_BUDGET = 'cartscout_max_budget_v1';
 const STORAGE_KEY_DATA_MODE = 'cartscout_data_mode_v1';
+const STORAGE_KEY_OFFLINE_FILL_ESTIMATES = 'cartscout_offline_fill_unverified_v1';
 
 // Helper to parse a typed grocery line (e.g. "2x Milk $3.49", "3 Bananas", or "Eggs x2 @ 2.99")
 function parseSingleRawLine(rawLine: string): {
@@ -634,6 +637,14 @@ export default function App() {
     }
     return 'online';
   });
+  const [fillUnverifiedOffline, setFillUnverifiedOffline] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_OFFLINE_FILL_ESTIMATES) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const isOfflineTempFillActive = dataMode === 'offline' && fillUnverifiedOffline;
   const [isDeviceOnline, setIsDeviceOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -648,6 +659,17 @@ export default function App() {
       // ignore storage errors
     }
   }, [dataMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY_OFFLINE_FILL_ESTIMATES,
+        fillUnverifiedOffline ? 'true' : 'false'
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [fillUnverifiedOffline]);
 
   useEffect(() => {
     const handleOnline = () => setIsDeviceOnline(true);
@@ -985,14 +1007,16 @@ export default function App() {
     };
   };
 
-  // Strict zero-guess store pricing resolver: returns ONLY verified user-entered or scanned prices.
-  // If an item does not have a verified price entered for a store yet, returns 0 ($0.00 / "No Price Set").
+  // Store pricing resolver: returns verified user-entered/scanned/online prices first.
+  // When Offline Mode + "Temporarily Fill Unverified Prices" is enabled, overlays a non-destructive
+  // temporary estimate (sourceType: 'estimated') for unverified slots only.
   const getStorePricingEntry = (
     item: GroceryCatalogItem,
-    storeId: StoreId
+    storeId: StoreId,
+    options?: { allowOfflineEstimate?: boolean }
   ): StorePricingEntry => {
     const entry = item.prices?.[storeId];
-    if (entry) {
+    if (entry && entry.sourceType !== 'estimated') {
       const baseCents = toCents(entry.basePrice);
       const loyaltyCents = toCents(entry.loyaltyPrice);
       const sbCents = toCents(entry.storeBrandPrice);
@@ -1015,6 +1039,18 @@ export default function App() {
       }
     }
 
+    if (isOfflineTempFillActive && options?.allowOfflineEstimate !== false) {
+      const meta = getStoreMeta(storeId);
+      const branch = getStoreBranch(storeId, currentRegion);
+      return buildTemporaryOfflineEstimate({
+        item,
+        storeId,
+        storeMeta: meta,
+        allStoreMetadataMap,
+        regionalMultiplier: branch.priceMultiplier || 1.0,
+      });
+    }
+
     return {
       basePrice: 0,
       loyaltyPrice: 0,
@@ -1025,9 +1061,13 @@ export default function App() {
     };
   };
 
-  // Returns exact verified unit price in dollars (or 0 when No Price Set)
-  const getEffectiveUnitPrice = (item: GroceryCatalogItem, storeId: StoreId): number => {
-    const storePricing = getStorePricingEntry(item, storeId);
+  // Returns exact verified unit price (or temporary offline estimate if enabled in Offline Mode, or 0 when No Price Set)
+  const getEffectiveUnitPrice = (
+    item: GroceryCatalogItem,
+    storeId: StoreId,
+    options?: { allowOfflineEstimate?: boolean }
+  ): number => {
+    const storePricing = getStorePricingEntry(item, storeId, options);
     let rawCents = toCents(storePricing.basePrice);
     if (useStoreBrands && toCents(storePricing.storeBrandPrice) > 0) {
       rawCents = toCents(storePricing.storeBrandPrice);
@@ -1060,6 +1100,7 @@ export default function App() {
             storeBrandName: `${meta.storeBrandPrefix || meta.shortName} ${entry.item.name}`,
             storeBrandPrice: exactPrice,
             promoLabel: 'User Verified',
+            sourceType: 'manual',
             inStock: true,
           };
         } else {
@@ -1111,6 +1152,9 @@ export default function App() {
   const pricingAnalysis = useMemo(() => {
     const storeIds: StoreId[] = activeStoreIds;
 
+    let totalTempEstimates = 0;
+    let totalUnverifiedSlots = 0;
+
     // 1. Single-Store ("Best Overall") Totals calculated strictly in integer cents
     const singleStoreTotals = storeIds.map((storeId) => {
       const branch = getStoreBranch(storeId, currentRegion);
@@ -1119,12 +1163,24 @@ export default function App() {
       let regularSubtotalCents = 0;
       let pricedItemCount = 0;
       let unpricedItemCount = 0;
+      let estimatedItemCount = 0;
 
       cart.forEach(({ item, qty }) => {
+        const verifiedOnlyEntry = getStorePricingEntry(item, storeId, {
+          allowOfflineEstimate: false,
+        });
+        if (toCents(verifiedOnlyEntry.basePrice) <= 0) {
+          totalUnverifiedSlots += 1;
+        }
+
         const effectiveUnit = getEffectiveUnitPrice(item, storeId);
         const unitCents = toCents(effectiveUnit);
         if (unitCents > 0) {
           const pricingEntry = getStorePricingEntry(item, storeId);
+          if (pricingEntry.sourceType === 'estimated') {
+            estimatedItemCount += 1;
+            totalTempEstimates += 1;
+          }
           const regUnit =
             toCents(pricingEntry.basePrice) > 0
               ? pricingEntry.basePrice
@@ -1151,6 +1207,7 @@ export default function App() {
         branch,
         pricedItemCount,
         unpricedItemCount,
+        estimatedItemCount,
         subtotal: fromCents(subtotalCents),
         regularSubtotal: fromCents(regularSubtotalCents),
         tax: fromCents(taxCents),
@@ -1403,6 +1460,8 @@ export default function App() {
       activeStoresVisited,
       extraSavingsOverBestSingle,
       totalSavingsOverWorstSingle,
+      totalTempEstimates,
+      totalUnverifiedSlots,
     };
   }, [
     cart,
@@ -1413,6 +1472,8 @@ export default function App() {
     activeStoreIds,
     allStoreList,
     allStoreMetadataMap,
+    dataMode,
+    fillUnverifiedOffline,
   ]);
 
   // Sorted Grocery List Rows (Cheapest Per Item, Total Cost Impact, Biggest Savings Spread, Normalized Unit Rate, or Default)
@@ -2070,11 +2131,11 @@ export default function App() {
     );
   };
 
-  // Start editing a specific row in the list (populates only verified prices, or blank when No Price Set)
+  // Start editing a specific row in the list (populates only verified prices, never temporary offline estimates)
   const startEditingRow = (entry: CartEntry) => {
     const pricesMap: Record<string, string> = {};
     allStoreList.forEach((st) => {
-      const p = getEffectiveUnitPrice(entry.item, st.id);
+      const p = getEffectiveUnitPrice(entry.item, st.id, { allowOfflineEstimate: false });
       pricesMap[st.id] = toCents(p) > 0 ? p.toFixed(2) : '';
     });
 
@@ -2110,6 +2171,7 @@ export default function App() {
             storeBrandName: `${st.storeBrandPrefix || st.shortName} ${cleanName}`,
             storeBrandPrice: exactPrice,
             promoLabel: 'User Verified',
+            sourceType: 'manual',
             inStock: true,
           };
         } else {
@@ -2391,7 +2453,9 @@ export default function App() {
 
     setIsRefreshingPrices(false);
     setPriceStatusMessage(
-      'Offline Mode: Synced cart with your verified localStorage store prices. Switch to Online Mode to fetch live web prices.'
+      fillUnverifiedOffline
+        ? 'Offline Mode: Synced your local verified prices + temporary estimates for unverified items (prices may vary).'
+        : 'Offline Mode: Synced cart with your verified localStorage store prices. Toggle "Temp Fill Unverified" below for temporary offline estimates, or switch to Online Mode.'
     );
   };
 
@@ -4232,6 +4296,94 @@ export default function App() {
               </button>
             </div>
           </div>
+
+          {/* Offline Mode Option: Temporarily Fill Unverified Prices + Prices May Vary Disclaimer */}
+          {dataMode === 'offline' && (
+            <div className="pt-2.5 sm:pt-3.5 border-t border-slate-100 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5">
+                <div className="min-w-0 flex items-start sm:items-center gap-2">
+                  <WifiOff className="w-4 h-4 text-slate-600 shrink-0 mt-0.5 sm:mt-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900">
+                      Offline Mode — Temporary Fill for Unverified Prices
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-snug">
+                      {fillUnverifiedOffline
+                        ? `Temporarily filling ${pricingAnalysis.totalTempEstimates} unverified store price${
+                            pricingAnalysis.totalTempEstimates === 1 ? '' : 's'
+                          } with regional estimates. Your verified prices remain untouched.`
+                        : pricingAnalysis.totalUnverifiedSlots > 0
+                        ? `${pricingAnalysis.totalUnverifiedSlots} store price slot${
+                            pricingAnalysis.totalUnverifiedSlots === 1 ? ' is' : 's are'
+                          } unverified. Turn on to temporarily fill gaps offline (prices may vary).`
+                        : 'All active store prices on your list are currently verified.'}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={fillUnverifiedOffline}
+                  onClick={() => {
+                    const next = !fillUnverifiedOffline;
+                    setFillUnverifiedOffline(next);
+                    setPriceStatusMessage(
+                      next
+                        ? 'Offline Mode: Temporarily filled unverified store prices with estimates. Prices may vary — tap any Est. price to enter your verified shelf price.'
+                        : 'Offline Mode: Cleared temporary estimates — showing strictly your verified local prices.'
+                    );
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 min-h-[38px] sm:min-h-0 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    fillUnverifiedOffline
+                      ? 'bg-amber-600 text-white border-amber-700 hover:bg-amber-700'
+                      : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span className="sm:hidden">
+                    Temp Fill Unverified: {fillUnverifiedOffline ? 'On' : 'Off'}
+                  </span>
+                  <span className="hidden sm:inline">
+                    {fillUnverifiedOffline
+                      ? 'Temp Fill Unverified: On'
+                      : 'Temporarily Fill Unverified Prices'}
+                  </span>
+                </button>
+              </div>
+
+              {fillUnverifiedOffline && (
+                <div
+                  role="note"
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 bg-amber-50 border border-amber-200 rounded-xl text-amber-950"
+                >
+                  <div className="flex items-start gap-2 text-xs leading-snug">
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <span>
+                      <strong className="font-semibold">Prices may vary:</strong> Items marked{' '}
+                      <span className="font-mono font-semibold">Est. (~)</span> are temporary
+                      offline estimates for unverified store prices and are never saved as verified
+                      data. Actual in-store shelf prices vary by store location, weekly ads, and
+                      promotions — tap any <span className="font-mono font-semibold">Est.</span>{' '}
+                      cell to enter your exact price.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFillUnverifiedOffline(false);
+                      setPriceStatusMessage(
+                        'Offline Mode: Cleared temporary estimates — showing strictly your verified local prices.'
+                      );
+                    }}
+                    className="self-end sm:self-center px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 bg-white hover:bg-amber-100 border border-amber-300 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Clear Temp Fill
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </section>
 
@@ -4360,6 +4512,15 @@ export default function App() {
                         )}
                       </div>
                     </div>
+
+                    {storeSummary.estimatedItemCount > 0 && (
+                      <div className="mt-2.5 pt-2 border-t border-amber-100 text-[11px] font-medium text-amber-800 flex items-center justify-between gap-2">
+                        <span>
+                          Includes {storeSummary.estimatedItemCount} temp est.
+                        </span>
+                        <span className="font-semibold">Prices may vary</span>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -5667,6 +5828,8 @@ export default function App() {
                                 const pricingEntry = getStorePricingEntry(item, sId);
                                 const isOnlinePrice =
                                   hasPrice && pricingEntry.sourceType === 'online';
+                                const isEstimatedPrice =
+                                  hasPrice && pricingEntry.sourceType === 'estimated';
                                 const storeMeta = getStoreMeta(sId);
                                 const directSiteUrl =
                                   (isOnlinePrice && pricingEntry.sourceUrl) ||
@@ -5722,7 +5885,7 @@ export default function App() {
                                               setQuickEditCell(null);
                                             }
                                           }}
-                                          placeholder="0.00"
+                                          placeholder={isEstimatedPrice ? unitP.toFixed(2) : '0.00'}
                                           className="w-full min-w-0 px-1.5 py-1.5 text-base font-mono font-bold text-slate-900 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-emerald-600"
                                         />
                                         <button
@@ -5753,7 +5916,7 @@ export default function App() {
                                       setQuickEditCell({
                                         itemId: item.id,
                                         storeId: sId,
-                                        value: hasPrice ? unitP.toFixed(2) : '',
+                                        value: hasPrice && !isEstimatedPrice ? unitP.toFixed(2) : '',
                                       })
                                     }
                                     onKeyDown={(e) => {
@@ -5762,13 +5925,22 @@ export default function App() {
                                         setQuickEditCell({
                                           itemId: item.id,
                                           storeId: sId,
-                                          value: hasPrice ? unitP.toFixed(2) : '',
+                                          value:
+                                            hasPrice && !isEstimatedPrice ? unitP.toFixed(2) : '',
                                         });
                                       }
                                     }}
-                                    title="Quick Edit Price: Tap to set exact store price"
+                                    title={
+                                      isEstimatedPrice
+                                        ? 'Temporary offline estimate (prices may vary) — Tap to enter your verified shelf price'
+                                        : 'Quick Edit Price: Tap to set exact store price'
+                                    }
                                     className={`p-2 min-h-[68px] rounded-lg border text-left transition-colors cursor-pointer flex flex-col justify-between ${
-                                      isLowest
+                                      isEstimatedPrice
+                                        ? isLowest
+                                          ? 'bg-emerald-50/50 border-dashed border-emerald-400 text-emerald-950 font-semibold'
+                                          : 'bg-amber-50/50 border-dashed border-amber-300 text-amber-950'
+                                        : isLowest
                                         ? 'bg-emerald-50/70 border-emerald-300 text-emerald-950 font-semibold'
                                         : hasPrice
                                         ? 'bg-slate-50 border-slate-200/80 text-slate-700'
@@ -5778,7 +5950,11 @@ export default function App() {
                                     <div>
                                       <div className="font-sans text-[10px] text-slate-500 truncate flex items-center justify-between gap-1">
                                         <span className="truncate">{storeMeta.shortName}</span>
-                                        {isLowest ? (
+                                        {isEstimatedPrice ? (
+                                          <span className="text-amber-700 font-bold shrink-0">
+                                            {isLowest ? 'Low·Est' : 'Est.'}
+                                          </span>
+                                        ) : isLowest ? (
                                           <span className="text-emerald-700 font-bold shrink-0">Low</span>
                                         ) : isOnlinePrice ? (
                                           <span className="text-emerald-700 font-semibold shrink-0">Site</span>
@@ -5789,10 +5965,10 @@ export default function App() {
                                       {hasPrice ? (
                                         <>
                                           <div className="text-xs font-bold mt-0.5">
-                                            ${totalP.toFixed(2)}
+                                            {isEstimatedPrice ? '~' : ''}${totalP.toFixed(2)}
                                           </div>
                                           <div className="text-[10px] text-slate-400">
-                                            ${unitP.toFixed(2)}/ea
+                                            {isEstimatedPrice ? '~' : ''}${unitP.toFixed(2)}/ea
                                           </div>
                                         </>
                                       ) : (
@@ -5806,19 +5982,25 @@ export default function App() {
                                         </>
                                       )}
                                     </div>
-                                    <a
-                                      href={directSiteUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      onClick={(e) => e.stopPropagation()}
-                                      title={`Verify ${item.name} directly on ${displayDomain}`}
-                                      className="mt-1 pt-1 border-t border-slate-200/70 font-sans text-[10px] font-semibold text-emerald-800 hover:underline inline-flex items-center gap-0.5 truncate"
-                                    >
-                                      <span className="truncate">
-                                        {isOnlinePrice ? displayDomain : 'Check site'}
-                                      </span>
-                                      <ExternalLink className="w-2.5 h-2.5 shrink-0" />
-                                    </a>
+                                    {isEstimatedPrice ? (
+                                      <div className="mt-1 pt-1 border-t border-amber-200/70 font-sans text-[9px] font-medium text-amber-800 truncate">
+                                        Temp est. · may vary
+                                      </div>
+                                    ) : (
+                                      <a
+                                        href={directSiteUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        onClick={(e) => e.stopPropagation()}
+                                        title={`Verify ${item.name} directly on ${displayDomain}`}
+                                        className="mt-1 pt-1 border-t border-slate-200/70 font-sans text-[10px] font-semibold text-emerald-800 hover:underline inline-flex items-center gap-0.5 truncate"
+                                      >
+                                        <span className="truncate">
+                                          {isOnlinePrice ? displayDomain : 'Check site'}
+                                        </span>
+                                        <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                                      </a>
+                                    )}
                                   </div>
                                 );
                               })}
@@ -6295,6 +6477,8 @@ export default function App() {
                                 const promo = pricingEntry.promoLabel;
                                 const isOnlinePrice =
                                   hasPrice && pricingEntry.sourceType === 'online';
+                                const isEstimatedPrice =
+                                  hasPrice && pricingEntry.sourceType === 'estimated';
                                 const storeMeta = getStoreMeta(sId);
                                 const directSiteUrl =
                                   (isOnlinePrice && pricingEntry.sourceUrl) ||
@@ -6337,7 +6521,7 @@ export default function App() {
                                               setQuickEditCell(null);
                                             }
                                           }}
-                                          placeholder="0.00"
+                                          placeholder={isEstimatedPrice ? unitP.toFixed(2) : '0.00'}
                                           className="w-16 px-1.5 py-1 text-xs font-mono font-bold text-right text-slate-900 bg-white border border-emerald-600 rounded focus:outline-none"
                                         />
                                         <button
@@ -6378,12 +6562,20 @@ export default function App() {
                                       setQuickEditCell({
                                         itemId: item.id,
                                         storeId: sId,
-                                        value: hasPrice ? unitP.toFixed(2) : '',
+                                        value: hasPrice && !isEstimatedPrice ? unitP.toFixed(2) : '',
                                       })
                                     }
-                                    title="Quick Edit Price: Click to set exact store price"
+                                    title={
+                                      isEstimatedPrice
+                                        ? 'Temporary offline estimate (prices may vary) — Click to enter your verified shelf price'
+                                        : 'Quick Edit Price: Click to set exact store price'
+                                    }
                                     className={`py-3 px-3 text-right font-mono tabular-nums cursor-pointer hover:bg-slate-100/80 transition-colors group ${
-                                      isLowest
+                                      isEstimatedPrice
+                                        ? isLowest
+                                          ? 'text-emerald-800 font-semibold bg-emerald-50/25'
+                                          : 'text-amber-900 bg-amber-50/35'
+                                        : isLowest
                                         ? 'text-emerald-700 font-semibold bg-emerald-50/30'
                                         : hasPrice
                                         ? 'text-slate-700'
@@ -6393,24 +6585,37 @@ export default function App() {
                                     {hasPrice ? (
                                       <>
                                         <div className="flex items-center justify-end gap-1">
-                                          <span>${totalP.toFixed(2)}</span>
+                                          {isEstimatedPrice && (
+                                            <span className="font-sans text-[10px] font-semibold text-amber-800 bg-amber-100 border border-amber-200 px-1 py-0.2 rounded">
+                                              Est.
+                                            </span>
+                                          )}
+                                          <span>
+                                            {isEstimatedPrice ? '~' : ''}${totalP.toFixed(2)}
+                                          </span>
                                           <Pencil className="w-3 h-3 text-slate-300 opacity-0 group-hover:opacity-100 transition-opacity" />
                                         </div>
                                         <div className="text-[11px] text-slate-400">
-                                          ${unitP.toFixed(2)}/ea
-                                          {promo ? ` · ${promo}` : ''}
+                                          {isEstimatedPrice ? '~' : ''}${unitP.toFixed(2)}/ea
+                                          {promo && !isEstimatedPrice ? ` · ${promo}` : ''}
                                         </div>
-                                        <a
-                                          href={directSiteUrl}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          onClick={(e) => e.stopPropagation()}
-                                          title={`Verify ${item.name} on ${displayDomain}`}
-                                          className="mt-0.5 inline-flex items-center justify-end gap-0.5 font-sans text-[10px] font-medium text-emerald-700 hover:underline"
-                                        >
-                                          <span>{isOnlinePrice ? displayDomain : 'Verify on site'}</span>
-                                          <ExternalLink className="w-2.5 h-2.5 shrink-0" />
-                                        </a>
+                                        {isEstimatedPrice ? (
+                                          <div className="mt-0.5 font-sans text-[10px] font-medium text-amber-700">
+                                            Temp est. · prices may vary
+                                          </div>
+                                        ) : (
+                                          <a
+                                            href={directSiteUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            onClick={(e) => e.stopPropagation()}
+                                            title={`Verify ${item.name} on ${displayDomain}`}
+                                            className="mt-0.5 inline-flex items-center justify-end gap-0.5 font-sans text-[10px] font-medium text-emerald-700 hover:underline"
+                                          >
+                                            <span>{isOnlinePrice ? displayDomain : 'Verify on site'}</span>
+                                            <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                                          </a>
+                                        )}
                                       </>
                                     ) : (
                                       <>
@@ -6588,6 +6793,17 @@ export default function App() {
                       </tbody>
                     </table>
                   </div>
+                  {isOfflineTempFillActive && pricingAnalysis.totalTempEstimates > 0 && (
+                    <div className="px-4 py-2.5 bg-amber-50/70 border-t border-amber-200 text-[11px] text-amber-900 flex items-center gap-2">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                      <span>
+                        <strong className="font-semibold">Prices may vary.</strong> Amounts marked{' '}
+                        <span className="font-mono font-semibold">Est. (~)</span> are temporary
+                        offline estimates filling unverified store prices and do not overwrite your
+                        saved data.
+                      </span>
+                    </div>
+                  )}
                   </>
                 )}
               </div>

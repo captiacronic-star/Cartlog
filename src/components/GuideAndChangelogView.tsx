@@ -64,6 +64,20 @@ interface ChangelogRelease {
 
 const CHANGELOG_RELEASES: ChangelogRelease[] = [
   {
+    version: 'v3.2.0',
+    date: 'November 22, 2026',
+    category: 'Pricing & Math',
+    headline: 'Offline Mode Temporary Fill for Unverified Prices & Direct Store Catalog Pricing',
+    summary:
+      'Added an opt-in Offline Mode toggle to temporarily fill unverified store prices with clearly marked regional estimates and a prominent "Prices may vary" disclaimer.',
+    highlights: [
+      'Non-Destructive Temporary Offline Fill: In Offline Mode, toggle "Temporarily Fill Unverified Prices" to overlay realistic estimates on empty ("No Price Set") store slots while leaving all verified manual, scanned, and online prices untouched.',
+      'Cross-Store Anchoring & Est. Badges: Automatically anchors unverified store estimates to any verified store price on the same item, marking every estimated cell with an amber Est. (~) indicator.',
+      'Prominent "Prices May Vary" Notice: Displays a clear disclaimer banner, store card note, and table footer whenever temporary offline estimates are active, with 1-tap clearing and instant override by tapping any Est. cell.',
+      'Direct Official Store Catalog Extraction: Improved online lookups to parse Food City and Walmart in-store catalog listings directly with exact package-size matching and one-tap "Check site" verification links.',
+    ],
+  },
+  {
     version: 'v3.1.0',
     date: 'November 21, 2026',
     category: 'List & Budget Tools',
