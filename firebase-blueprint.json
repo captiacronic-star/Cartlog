@@ -1,0 +1,208 @@
+{
+  "entities": {
+    "UserVault": {
+      "title": "UserVault",
+      "description": "Owner-only personal cloud backup of CartScout shopping cart, saved lists, pricebook overrides, and tax/trip settings.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the vault owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display label for the user."
+        },
+        "zipCode": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 10,
+          "pattern": "^[0-9]{5}(-[0-9]{4})?$",
+          "description": "Primary shopping ZIP code."
+        },
+        "streetAddress": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional home street address for distance calculations (owner-only PII)."
+        },
+        "activeHouseholdId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Currently linked shared household document ID, or empty string."
+        },
+        "cartItems": {
+          "type": "array",
+          "description": "Bounded list (max 200) of active cart item maps."
+        },
+        "savedLists": {
+          "type": "array",
+          "description": "Bounded list (max 50) of saved named shopping list maps."
+        },
+        "pricebookEntries": {
+          "type": "array",
+          "description": "Bounded list (max 400) of verified catalog/pricebook item maps."
+        },
+        "settings": {
+          "type": "object",
+          "description": "User tax overrides, split threshold, loyalty/brand preferences, and selected stores."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "displayName",
+        "zipCode",
+        "streetAddress",
+        "activeHouseholdId",
+        "cartItems",
+        "savedLists",
+        "pricebookEntries",
+        "settings",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Household": {
+      "title": "Household",
+      "description": "Shared household grocery list synced live across household members.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the household creator/owner."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Household display name."
+        },
+        "joinCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]{6,12}$",
+          "description": "Uppercase alphanumeric invite code required to join the household."
+        },
+        "zipCode": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 10,
+          "pattern": "^[0-9]{5}(-[0-9]{4})?$",
+          "description": "Household shopping ZIP code."
+        },
+        "selectedStoreIds": {
+          "type": "array",
+          "description": "Bounded list (max 10) of active store IDs for comparison."
+        },
+        "cartItems": {
+          "type": "array",
+          "description": "Bounded list (max 200) of shared cart items synced in real time."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "joinCode",
+        "zipCode",
+        "selectedStoreIds",
+        "cartItems",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HouseholdMember": {
+      "title": "HouseholdMember",
+      "description": "Relational membership document gating access to a shared household.",
+      "type": "object",
+      "properties": {
+        "householdId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent household document ID."
+        },
+        "memberUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the household member."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Public display name shown inside the household."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "member"],
+          "description": "Role within the household."
+        },
+        "suppliedJoinCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]{6,12}$",
+          "description": "Join code verified against the parent household on creation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server join timestamp."
+        }
+      },
+      "required": [
+        "householdId",
+        "memberUid",
+        "displayName",
+        "role",
+        "suppliedJoinCode",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserVault" },
+      "description": "Private owner-only backup vault for each signed-in user."
+    },
+    "/households/{householdId}": {
+      "schema": { "$ref": "#/entities/Household" },
+      "description": "Shared household grocery cart synced live across verified members."
+    },
+    "/households/{householdId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/HouseholdMember" },
+      "description": "Relational membership registry enforcing Master Gate access to a household."
+    }
+  }
+}

@@ -613,10 +613,9 @@ Rules:
     const parsed = JSON.parse(response.text || '{}');
     return res.json(parsed);
   } catch (err: any) {
-    console.error('[/api/scan-keep-note] Error:', err);
-    return res
-      .status(500)
-      .json({ error: err?.message || 'Failed to extract items from Google Keep screenshot.' });
+    console.error('[/api/scan-keep-note] Error:', err?.message || err);
+    const classified = classifyGeminiError(err);
+    return res.status(classified.status).json({ error: classified.message });
   }
 });
 
@@ -1494,6 +1493,166 @@ STRICT RULES:
       code: classified.code,
       error: classified.message,
     });
+  }
+});
+
+// Barcode / UPC Lookup (Open Food Facts + Gemini Vision fallback for iOS/Firefox camera snaps)
+app.post('/api/scan-barcode', async (req, res) => {
+  try {
+    const rawUpc = typeof req.body?.upc === 'string' ? req.body.upc.replace(/\D/g, '').slice(0, 18) : '';
+    const parsedImg = req.body?.imageDataUrl ? parseSafeImageDataUrl(req.body.imageDataUrl) : null;
+
+    if (!rawUpc && !parsedImg) {
+      return res.status(400).json({ error: 'Provide either a UPC barcode number or a barcode/package photo.' });
+    }
+
+    let detectedUpc = rawUpc;
+    let productName = '';
+    let unit = '1 each';
+    let category:
+      | 'Produce'
+      | 'Dairy & Eggs'
+      | 'Meat & Seafood'
+      | 'Pantry'
+      | 'Bakery'
+      | 'Frozen'
+      | 'Beverages'
+      | 'Household' = 'Pantry';
+    let source = 'upc_lookup';
+
+    const inferCategory = (text: string): typeof category => {
+      const lower = text.toLowerCase();
+      if (/(milk|cheese|yogurt|butter|egg|cream|dairy)/.test(lower)) return 'Dairy & Eggs';
+      if (/(chicken|beef|pork|steak|bacon|sausage|turkey|salmon|shrimp|fish|meat)/.test(lower)) return 'Meat & Seafood';
+      if (/(apple|banana|berry|lettuce|spinach|tomato|potato|onion|carrot|produce|salad|grape|orange)/.test(lower)) return 'Produce';
+      if (/(bread|bagel|bun|muffin|tortilla|bakery|donut|cake|pastry)/.test(lower)) return 'Bakery';
+      if (/(frozen|ice cream|pizza|waffle|fries)/.test(lower)) return 'Frozen';
+      if (/(soda|cola|juice|water|coffee|tea|drink|beverage|sparkling|energy)/.test(lower)) return 'Beverages';
+      if (/(paper towel|toilet|detergent|soap|bleach|trash bag|cleaner|dish|tissue|laundry|foil|sponge)/.test(lower)) return 'Household';
+      return 'Pantry';
+    };
+
+    const lookupOpenFoodFacts = async (code: string) => {
+      if (!code || code.length < 8) return null;
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 4500);
+      try {
+        const resp = await fetch(
+          `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,brands,quantity,categories_tags_en`,
+          {
+            signal: controller.signal,
+            headers: { 'User-Agent': 'CartScoutGroceryOptimizer/3.3 (contact: support@cartscout.local)' },
+          }
+        );
+        if (!resp.ok) return null;
+        const json = await resp.json();
+        if (json?.status !== 1 || !json?.product) return null;
+        const p = json.product;
+        const brand = typeof p.brands === 'string' ? p.brands.split(',')[0].trim() : '';
+        const name = typeof p.product_name === 'string' ? p.product_name.trim() : '';
+        if (!name) return null;
+        const fullName = brand && !name.toLowerCase().includes(brand.toLowerCase()) ? `${brand} ${name}` : name;
+        const qtyStr = typeof p.quantity === 'string' && p.quantity.trim() ? p.quantity.trim() : '1 each';
+        const catText = `${fullName} ${Array.isArray(p.categories_tags_en) ? p.categories_tags_en.join(' ') : ''}`;
+        return {
+          productName: fullName.slice(0, 100),
+          unit: qtyStr.slice(0, 40),
+          category: inferCategory(catText),
+        };
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    };
+
+    if (detectedUpc) {
+      const offHit = await lookupOpenFoodFacts(detectedUpc);
+      if (offHit) {
+        productName = offHit.productName;
+        unit = offHit.unit;
+        category = offHit.category;
+        source = 'openfoodfacts';
+      }
+    }
+
+    if (parsedImg && (!productName || !detectedUpc)) {
+      const ai = getAiClient();
+      const response = await generateWithFallback(
+        ai,
+        'gemini-4-hydrogen',
+        {
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: parsedImg.mimeType,
+                    data: parsedImg.data,
+                  },
+                },
+                {
+                  text: `Inspect this grocery product barcode or package photo.
+Extract:
+- barcode: the numeric UPC/EAN digits if visible (digits only, or empty string if not visible)
+- productName: concise product name including brand if visible
+- unit: exact net weight/volume/count shown on package (e.g. "16 oz", "1 gal", "12 ct", "2 lb", or "1 each")
+- category: one of Produce, Dairy & Eggs, Meat & Seafood, Pantry, Bakery, Frozen, Beverages, Household
+Return strict JSON.`,
+                },
+              ],
+            },
+          ],
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                barcode: { type: Type.STRING },
+                productName: { type: Type.STRING },
+                unit: { type: Type.STRING },
+                category: { type: Type.STRING },
+              },
+              required: ['barcode', 'productName', 'unit', 'category'],
+            },
+          },
+        },
+        { fastMode: true }
+      );
+
+      const parsed = JSON.parse(response.text || '{}');
+      const visionCode = typeof parsed.barcode === 'string' ? parsed.barcode.replace(/\D/g, '').slice(0, 18) : '';
+      if (!detectedUpc && visionCode) {
+        detectedUpc = visionCode;
+        const offHit = await lookupOpenFoodFacts(detectedUpc);
+        if (offHit) {
+          productName = offHit.productName;
+          unit = offHit.unit;
+          category = offHit.category;
+          source = 'vision+openfoodfacts';
+        }
+      }
+      if (!productName && typeof parsed.productName === 'string' && parsed.productName.trim()) {
+        productName = parsed.productName.trim().slice(0, 100);
+        unit = typeof parsed.unit === 'string' && parsed.unit.trim() ? parsed.unit.trim().slice(0, 40) : '1 each';
+        category = inferCategory(`${productName} ${parsed.category || ''}`);
+        source = 'vision';
+      }
+    }
+
+    return res.json({
+      found: Boolean(productName),
+      barcode: detectedUpc,
+      productName,
+      unit,
+      category,
+      source,
+    });
+  } catch (error: any) {
+    console.error('Barcode Scan Error:', error?.message || error);
+    const classified = classifyGeminiError(error);
+    return res.status(classified.status).json({ error: classified.message });
   }
 });
 

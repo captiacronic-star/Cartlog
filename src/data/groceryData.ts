@@ -24,12 +24,20 @@ export interface ZipRegion {
   branches: Record<string, StoreBranch>;
 }
 
+export interface PromoDealConfig {
+  type: 'none' | 'bogo_free' | 'bogo_half' | 'multi_buy' | 'coupon_off';
+  buyQty?: number;
+  forTotal?: number;
+  couponAmount?: number;
+}
+
 export interface StorePricingEntry {
   basePrice: number;
   loyaltyPrice: number;
   storeBrandName: string;
   storeBrandPrice: number;
   promoLabel?: string;
+  promoDeal?: PromoDealConfig;
   inStock: boolean;
   sourceType?: 'manual' | 'receipt' | 'shelf_tag' | 'online' | 'estimated';
   sourceLabel?: string;
@@ -50,6 +58,7 @@ export interface GroceryCatalogItem {
     | 'Beverages'
     | 'Household';
   unit: string;
+  barcode?: string;
   essentialDefault?: boolean;
   defaultQty?: number;
   prices: Record<string, StorePricingEntry>;

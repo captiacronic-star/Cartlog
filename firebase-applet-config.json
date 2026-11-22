@@ -3,6 +3,7 @@
   "appId": "1:131713117067:web:2104b0b9c5700da3431d8e",
   "apiKey": "AIzaSyBZtQddBAdrSllS6RlXooSxfQijyiOZW0c",
   "authDomain": "gen-lang-client-0404185437.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-cartscoutgrocery-b99e0743-a930-46e1-ace2-affa0b264d31",
   "storageBucket": "gen-lang-client-0404185437.firebasestorage.app",
   "messagingSenderId": "131713117067",
   "measurementId": "",

@@ -39,6 +39,12 @@ import {
   StickyNote,
   Home,
   AlertTriangle,
+  Barcode,
+  Cloud,
+  ShoppingBasket,
+  Share2,
+  ClipboardCopy,
+  Clock,
 } from 'lucide-react';
 import {
   GROCERY_CATALOG,
@@ -50,6 +56,7 @@ import {
   StoreMetadata,
   StoreBranch,
   StorePricingEntry,
+  PromoDealConfig,
   GroceryCatalogItem,
   ZipRegion,
   resolveZipRegion,
@@ -81,6 +88,14 @@ import {
   getStoreDisplayDomain,
 } from './utils/storeWebsites';
 import { buildTemporaryOfflineEstimate } from './utils/offlineEstimateFiller';
+import {
+  getDefaultNonFoodTaxRateByState,
+  isNonFoodCategory,
+  calculatePromoLineTotalCents,
+  formatPromoBadge,
+  getPriceFreshness,
+  buildStoreShareChecklist,
+} from './utils/pricingEngine';
 import ChatbotDrawer from './components/ChatbotDrawer';
 import ImageStudioModal from './components/ImageStudioModal';
 import RecipeAndReceiptStudio from './components/RecipeAndReceiptStudio';
@@ -91,6 +106,10 @@ import ShoppingListManager from './components/ShoppingListManager';
 import GuideAndChangelogView from './components/GuideAndChangelogView';
 import StoreDistanceMapVisualizer from './components/StoreDistanceMapVisualizer';
 import KeepNotesImportModal, { KeepImportPayload } from './components/KeepNotesImportModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import InStoreShopMode from './components/InStoreShopMode';
+import BarcodeScannerModal from './components/BarcodeScannerModal';
+import CloudSyncDrawer, { FullBackupBundle, CloudSyncCartEntry } from './components/CloudSyncDrawer';
 
 // Helper to resolve backend API URL both on Web and inside standalone Capacitor Android APK
 const CLOUD_BACKEND_BASE = 'https://ais-pre-qowygau5tet223fm2t22im-244351681856.us-west2.run.app';
@@ -230,6 +249,84 @@ export default function App() {
   const [useLoyaltyCards, setUseLoyaltyCards] = useState<boolean>(true);
   const [useStoreBrands, setUseStoreBrands] = useState<boolean>(false);
   const [includeGasEstimate, setIncludeGasEstimate] = useState<boolean>(false);
+
+  // In-Store Shop Mode, Barcode Scanner, Cloud Sync & Household State
+  const [inStoreShopMode, setInStoreShopMode] = useState<boolean>(false);
+  const [showBarcodeModal, setShowBarcodeModal] = useState<boolean>(false);
+  const [showCloudSyncDrawer, setShowCloudSyncDrawer] = useState<boolean>(false);
+  const [isCloudSignedIn, setIsCloudSignedIn] = useState<boolean>(false);
+  const [activeHouseholdId, setActiveHouseholdId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('cartscout_household_id_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [shareChecklistNote, setShareChecklistNote] = useState<string | null>(null);
+
+  // Food vs Non-Food Tax Rate Overrides (decimal e.g. 0.01 = 1.0%; null = auto state rate)
+  const [foodTaxOverride, setFoodTaxOverride] = useState<number | null>(() => {
+    try {
+      const raw = localStorage.getItem('cartscout_food_tax_override_v1');
+      if (raw !== null && raw !== '' && raw !== 'null') {
+        const parsed = parseFloat(raw);
+        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 0.25) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
+  const [nonFoodTaxOverride, setNonFoodTaxOverride] = useState<number | null>(() => {
+    try {
+      const raw = localStorage.getItem('cartscout_nonfood_tax_override_v1');
+      if (raw !== null && raw !== '' && raw !== 'null') {
+        const parsed = parseFloat(raw);
+        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 0.25) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
+
+  // Split-Trip "Worth It?" Minimum Net Savings Threshold (dollars, default $5.00)
+  const [minSplitSavingsDollars, setMinSplitSavingsDollars] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem('cartscout_min_split_savings_v1');
+      if (raw) {
+        const parsed = parseFloat(raw);
+        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 100) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return 5;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cartscout_household_id_v1', activeHouseholdId);
+    } catch {
+      // ignore
+    }
+  }, [activeHouseholdId]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'cartscout_food_tax_override_v1',
+        foodTaxOverride === null ? 'null' : String(foodTaxOverride)
+      );
+      localStorage.setItem(
+        'cartscout_nonfood_tax_override_v1',
+        nonFoodTaxOverride === null ? 'null' : String(nonFoodTaxOverride)
+      );
+      localStorage.setItem('cartscout_min_split_savings_v1', String(minSplitSavingsDollars));
+    } catch {
+      // ignore
+    }
+  }, [foodTaxOverride, nonFoodTaxOverride, minSplitSavingsDollars]);
 
   // Maximum Trip Budget Guardrail (persisted in localStorage, defaults to $35.00)
   const [maxBudget, setMaxBudget] = useState<number | null>(() => {
@@ -594,11 +691,15 @@ export default function App() {
     pricesByStore: {},
   });
 
-  // 2-Tap Inline "Quick Edit Price" Cell State (itemId + storeId + raw decimal input)
+  // 2-Tap Inline "Quick Edit Price" Cell State (itemId + storeId + raw decimal input + optional promo/coupon)
   const [quickEditCell, setQuickEditCell] = useState<{
     itemId: string;
     storeId: StoreId;
     value: string;
+    promoType?: PromoDealConfig['type'];
+    promoBuyQty?: string;
+    promoForTotal?: string;
+    promoCouponAmount?: string;
   } | null>(null);
 
   // Initial Shopping Cart populated strictly from user's verified v3 localStorage or unpriced starter list
@@ -1077,17 +1178,45 @@ export default function App() {
     return fromCents(rawCents);
   };
 
-  // Inline 2-tap Quick Edit Price handler: binds exact user decimal input to localStorage immediately
+  // Helper to construct a clean PromoDealConfig from quick-edit inputs
+  const buildPromoDealFromQuickEdit = (
+    cell: typeof quickEditCell
+  ): PromoDealConfig | undefined => {
+    if (!cell || !cell.promoType || cell.promoType === 'none') return undefined;
+    if (cell.promoType === 'bogo_free') return { type: 'bogo_free' };
+    if (cell.promoType === 'bogo_half') return { type: 'bogo_half' };
+    if (cell.promoType === 'multi_buy') {
+      const buyQty = Math.max(2, parseInt(cell.promoBuyQty || '2', 10) || 2);
+      const forTotal = parseFloat(cell.promoForTotal || '0');
+      if (Number.isFinite(forTotal) && forTotal > 0) {
+        return { type: 'multi_buy', buyQty, forTotal };
+      }
+      return undefined;
+    }
+    if (cell.promoType === 'coupon_off') {
+      const couponAmount = parseFloat(cell.promoCouponAmount || '0');
+      if (Number.isFinite(couponAmount) && couponAmount > 0) {
+        return { type: 'coupon_off', couponAmount };
+      }
+      return undefined;
+    }
+    return undefined;
+  };
+
+  // Inline 2-tap Quick Edit Price handler: binds exact user decimal input + timestamp + optional promo to localStorage immediately
   const saveQuickCellPrice = (
     itemId: string,
     storeId: StoreId,
-    rawValue: string
+    rawValue: string,
+    promoDeal?: PromoDealConfig
   ) => {
     const cleaned = rawValue.replace(/[^0-9.]/g, '').trim();
     const parsed = parseFloat(cleaned);
     const cents = Number.isFinite(parsed) && parsed > 0 ? toCents(parsed) : 0;
     const exactPrice = fromCents(cents);
     const meta = getStoreMeta(storeId);
+    const nowIso = new Date().toISOString();
+    const promoBadge = formatPromoBadge(promoDeal);
 
     setCart((prev) =>
       prev.map((entry) => {
@@ -1099,8 +1228,10 @@ export default function App() {
             loyaltyPrice: exactPrice,
             storeBrandName: `${meta.storeBrandPrefix || meta.shortName} ${entry.item.name}`,
             storeBrandPrice: exactPrice,
-            promoLabel: 'User Verified',
+            promoLabel: promoBadge || 'User Verified',
+            ...(promoDeal ? { promoDeal } : {}),
             sourceType: 'manual',
+            verifiedAt: nowIso,
             inStock: true,
           };
         } else {
@@ -1126,7 +1257,10 @@ export default function App() {
             loyaltyPrice: exactPrice,
             storeBrandName: `${meta.storeBrandPrefix || meta.shortName} ${catItem.name}`,
             storeBrandPrice: exactPrice,
-            promoLabel: 'User Verified',
+            promoLabel: promoBadge || 'User Verified',
+            ...(promoDeal ? { promoDeal } : {}),
+            sourceType: 'manual',
+            verifiedAt: nowIso,
             inStock: true,
           };
         } else {
@@ -1142,13 +1276,240 @@ export default function App() {
     setQuickEditCell(null);
     setPriceStatusMessage(
       cents > 0
-        ? `Saved verified price $${exactPrice.toFixed(2)} at ${meta.shortName}.`
+        ? `Saved verified price $${exactPrice.toFixed(2)}${promoBadge ? ` (${promoBadge})` : ''} at ${meta.shortName}.`
         : `Cleared price to No Price Set ($0.00) at ${meta.shortName}.`
     );
   };
 
+  // Save a Barcode / UPC scanned product directly into the personal pricebook & active shopping cart
+  const handleSaveBarcodeProduct = (payload: {
+    barcode: string;
+    productName: string;
+    unit: string;
+    category: GroceryCatalogItem['category'];
+    storeId: StoreId;
+    price: number | null;
+    matchedCatalogId?: string;
+  }) => {
+    const nowIso = new Date().toISOString();
+    const meta = getStoreMeta(payload.storeId);
+    const priceCents = payload.price && payload.price > 0 ? toCents(payload.price) : 0;
+    const exactPrice = fromCents(priceCents);
+    const existingCatalog =
+      (payload.matchedCatalogId
+        ? catalogItems.find((c) => c.id === payload.matchedCatalogId)
+        : undefined) ||
+      (payload.barcode ? catalogItems.find((c) => c.barcode === payload.barcode) : undefined);
+
+    const itemId = existingCatalog?.id || `upc-${payload.barcode || Date.now()}`;
+    const updatedPrices: Record<string, StorePricingEntry> = {
+      ...(existingCatalog?.prices || {}),
+    };
+    if (priceCents > 0) {
+      updatedPrices[payload.storeId] = {
+        basePrice: exactPrice,
+        loyaltyPrice: exactPrice,
+        storeBrandName: `${meta.storeBrandPrefix || meta.shortName} ${payload.productName}`,
+        storeBrandPrice: exactPrice,
+        promoLabel: 'UPC Scanned',
+        sourceType: 'shelf_tag',
+        verifiedAt: nowIso,
+        inStock: true,
+      };
+    }
+
+    const updatedItem: GroceryCatalogItem = {
+      id: itemId,
+      name: payload.productName,
+      unit: payload.unit,
+      category: payload.category,
+      barcode: payload.barcode || existingCatalog?.barcode,
+      prices: updatedPrices,
+    };
+
+    setCatalogItems((prev) => {
+      const exists = prev.some((c) => c.id === itemId);
+      if (exists) {
+        return prev.map((c) => (c.id === itemId ? updatedItem : c));
+      }
+      return [updatedItem, ...prev];
+    });
+
+    setCart((prev) => {
+      const exists = prev.some((e) => e.item.id === itemId);
+      if (exists) {
+        return prev.map((e) => (e.item.id === itemId ? { ...e, item: updatedItem } : e));
+      }
+      return [{ item: updatedItem, qty: 1, pinnedStore: 'auto', checked: false }, ...prev];
+    });
+
+    setPriceStatusMessage(
+      `Saved ${payload.productName} (${payload.unit})${payload.barcode ? ` · UPC ${payload.barcode}` : ''}${
+        priceCents > 0 ? ` at $${exactPrice.toFixed(2)} (${meta.shortName})` : ''
+      }.`
+    );
+  };
+
+  // Restore personal cloud or full local JSON backup bundle cleanly
+  const handleApplyRestoredBackup = (bundle: Partial<FullBackupBundle>) => {
+    if (bundle.zipCode) {
+      setZipCode(bundle.zipCode);
+      setZipInput(bundle.zipCode);
+    }
+    if (typeof bundle.streetAddress === 'string') {
+      setStreetAddress(bundle.streetAddress);
+      setStreetAddressInput(bundle.streetAddress);
+    }
+    if (Array.isArray(bundle.customStores) && bundle.customStores.length > 0) {
+      setCustomStores(bundle.customStores);
+    }
+    if (Array.isArray(bundle.selectedStoreIds) && bundle.selectedStoreIds.length > 0) {
+      setSelectedStoreIds(bundle.selectedStoreIds);
+    }
+    if (Array.isArray(bundle.cart) && bundle.cart.length > 0) {
+      setCart(
+        bundle.cart.map((e) => ({
+          item: e.item,
+          qty: Math.max(1, e.qty || 1),
+          checked: Boolean(e.checked),
+          pinnedStore: 'auto',
+        }))
+      );
+    }
+    if (Array.isArray(bundle.catalogItems) && bundle.catalogItems.length > 0) {
+      setCatalogItems((prev) => {
+        const merged = new Map<string, GroceryCatalogItem>();
+        prev.forEach((p) => merged.set(p.id, p));
+        bundle.catalogItems!.forEach((inc) => {
+          const cur = merged.get(inc.id);
+          merged.set(inc.id, cur ? { ...cur, ...inc, prices: { ...cur.prices, ...inc.prices } } : inc);
+        });
+        return Array.from(merged.values());
+      });
+    }
+    if (bundle.settings) {
+      if (typeof bundle.settings.useLoyaltyCards === 'boolean') {
+        setUseLoyaltyCards(bundle.settings.useLoyaltyCards);
+      }
+      if (typeof bundle.settings.useStoreBrands === 'boolean') {
+        setUseStoreBrands(bundle.settings.useStoreBrands);
+      }
+      if (typeof bundle.settings.includeGasEstimate === 'boolean') {
+        setIncludeGasEstimate(bundle.settings.includeGasEstimate);
+      }
+      if (bundle.settings.maxBudget !== undefined) {
+        setMaxBudget(bundle.settings.maxBudget);
+      }
+      if (bundle.settings.foodTaxOverride !== undefined) {
+        setFoodTaxOverride(bundle.settings.foodTaxOverride);
+      }
+      if (bundle.settings.nonFoodTaxOverride !== undefined) {
+        setNonFoodTaxOverride(bundle.settings.nonFoodTaxOverride);
+      }
+      if (typeof bundle.settings.minSplitSavingsDollars === 'number') {
+        setMinSplitSavingsDollars(bundle.settings.minSplitSavingsDollars);
+      }
+    }
+    setSavedListSyncVersion((v) => v + 1);
+  };
+
+  const handleApplyHouseholdCart = (remoteCart: CloudSyncCartEntry[]) => {
+    setCart(
+      remoteCart.map((e) => ({
+        item: e.item,
+        qty: Math.max(1, e.qty || 1),
+        checked: Boolean(e.checked),
+        pinnedStore: 'auto',
+      }))
+    );
+  };
+
+  // Resolved Food vs Non-Food Tax Rates (State Defaults or User Overrides)
+  const defaultRegionFoodTaxRate = useMemo(() => {
+    const firstBranch = Object.values(currentRegion.branches)[0];
+    return firstBranch ? firstBranch.taxRate : 0.01;
+  }, [currentRegion]);
+
+  const defaultRegionNonFoodTaxRate = useMemo(
+    () => getDefaultNonFoodTaxRateByState(currentRegion.state),
+    [currentRegion.state]
+  );
+
+  const effectiveFoodTaxRate =
+    foodTaxOverride !== null ? foodTaxOverride : defaultRegionFoodTaxRate;
+  const effectiveNonFoodTaxRate =
+    nonFoodTaxOverride !== null ? nonFoodTaxOverride : defaultRegionNonFoodTaxRate;
+
+  // Quick-Add Frequently Bought / Past Receipt Staples (not currently in cart)
+  const frequentlyBoughtStaples = useMemo(() => {
+    const inCartIds = new Set(cart.map((e) => e.item.id));
+    const inCartNames = new Set(cart.map((e) => e.item.name.toLowerCase().trim()));
+    const freqMap = new Map<string, { name: string; count: number; catalogMatch?: GroceryCatalogItem }>();
+
+    try {
+      const rawReceipts = localStorage.getItem('cartscout_saved_receipts_v1');
+      if (rawReceipts) {
+        const receipts = JSON.parse(rawReceipts);
+        if (Array.isArray(receipts)) {
+          receipts.forEach((rec: any) => {
+            if (!Array.isArray(rec?.items)) return;
+            rec.items.forEach((ri: any) => {
+              const name = String(ri?.name || '').trim();
+              if (!name) return;
+              const key = name.toLowerCase();
+              if (inCartNames.has(key)) return;
+              const match = catalogItems.find(
+                (c) => c.name.toLowerCase() === key || c.name.toLowerCase().includes(key)
+              );
+              const existing = freqMap.get(key);
+              freqMap.set(key, {
+                name: match?.name || name,
+                count: (existing?.count || 0) + 1,
+                catalogMatch: match || existing?.catalogMatch,
+              });
+            });
+          });
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    const fromReceipts = Array.from(freqMap.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6)
+      .map((entry) => ({
+        id: entry.catalogMatch?.id || `staple-${entry.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+        name: entry.name,
+        unit: entry.catalogMatch?.unit || '1 each',
+        category: entry.catalogMatch?.category || ('Pantry' as GroceryCatalogItem['category']),
+        badge: `Bought ${entry.count}x`,
+        catalogItem: entry.catalogMatch,
+      }));
+
+    const existingStapleNames = new Set(fromReceipts.map((s) => s.name.toLowerCase()));
+    const fallbackEssentials = catalogItems
+      .filter(
+        (c) =>
+          !inCartIds.has(c.id) &&
+          !inCartNames.has(c.name.toLowerCase()) &&
+          !existingStapleNames.has(c.name.toLowerCase())
+      )
+      .slice(0, Math.max(0, 8 - fromReceipts.length))
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        unit: c.unit,
+        category: c.category,
+        badge: c.essentialDefault ? 'Essential' : c.category,
+        catalogItem: c,
+      }));
+
+    return [...fromReceipts, ...fallbackEssentials];
+  }, [cart, catalogItems, savedListSyncVersion]);
+
   // Comprehensive Cent-Exact Price Calculation across all currently selected stores (activeStoreIds)
-  // Sums ONLY verified prices entered by the user; excludes "No Price Set" ($0.00) items until entered.
+  // Applies Per-Item Promo/BOGO/Coupon math and Food vs. Non-Food Tax Split!
   const pricingAnalysis = useMemo(() => {
     const storeIds: StoreId[] = activeStoreIds;
 
@@ -1159,8 +1520,13 @@ export default function App() {
     const singleStoreTotals = storeIds.map((storeId) => {
       const branch = getStoreBranch(storeId, currentRegion);
       const meta = getStoreMeta(storeId);
+      const storeFoodRate = foodTaxOverride !== null ? foodTaxOverride : branch.taxRate;
+      const storeNonFoodRate = effectiveNonFoodTaxRate;
       let subtotalCents = 0;
+      let foodSubtotalCents = 0;
+      let nonFoodSubtotalCents = 0;
       let regularSubtotalCents = 0;
+      let promoSavingsCents = 0;
       let pricedItemCount = 0;
       let unpricedItemCount = 0;
       let estimatedItemCount = 0;
@@ -1181,11 +1547,18 @@ export default function App() {
             estimatedItemCount += 1;
             totalTempEstimates += 1;
           }
+          const promoCalc = calculatePromoLineTotalCents(unitCents, qty, pricingEntry.promoDeal);
           const regUnit =
             toCents(pricingEntry.basePrice) > 0
               ? pricingEntry.basePrice
               : effectiveUnit;
-          subtotalCents += calcLineTotalCents(effectiveUnit, qty);
+          subtotalCents += promoCalc.lineTotalCents;
+          promoSavingsCents += promoCalc.promoSavingsCents;
+          if (isNonFoodCategory(item.category)) {
+            nonFoodSubtotalCents += promoCalc.lineTotalCents;
+          } else {
+            foodSubtotalCents += promoCalc.lineTotalCents;
+          }
           regularSubtotalCents += calcLineTotalCents(regUnit, qty);
           pricedItemCount += 1;
         } else {
@@ -1193,7 +1566,9 @@ export default function App() {
         }
       });
 
-      const taxCents = calcTaxCents(subtotalCents, branch.taxRate);
+      const foodTaxCents = calcTaxCents(foodSubtotalCents, storeFoodRate);
+      const nonFoodTaxCents = calcTaxCents(nonFoodSubtotalCents, storeNonFoodRate);
+      const taxCents = foodTaxCents + nonFoodTaxCents;
       const gasCents =
         includeGasEstimate && pricedItemCount > 0
           ? toCents(((branch.distanceMiles * 2) / 25) * currentRegion.gasPricePerGallon)
@@ -1210,7 +1585,12 @@ export default function App() {
         estimatedItemCount,
         subtotal: fromCents(subtotalCents),
         regularSubtotal: fromCents(regularSubtotalCents),
+        foodTax: fromCents(foodTaxCents),
+        nonFoodTax: fromCents(nonFoodTaxCents),
+        foodTaxRate: storeFoodRate,
+        nonFoodTaxRate: storeNonFoodRate,
         tax: fromCents(taxCents),
+        promoSavings: fromCents(promoSavingsCents),
         gasCost: fromCents(gasCents),
         grandTotal: fromCents(grandTotalCents),
         loyaltySavings: fromCents(loyaltySavingsCents),
@@ -1256,29 +1636,41 @@ export default function App() {
 
     const rawLineComparisons = cart.map(({ item, qty, pinnedStore, checked }) => {
       const pricesByStore: Record<string, number> = {};
+      const lineTotalsByStore: Record<string, number> = {};
+      const promoSavingsByStore: Record<string, number> = {};
       allStoreList.forEach((st) => {
-        pricesByStore[st.id] = getEffectiveUnitPrice(item, st.id);
+        const unitP = getEffectiveUnitPrice(item, st.id);
+        pricesByStore[st.id] = unitP;
+        const entry = getStorePricingEntry(item, st.id);
+        const promoCalc = calculatePromoLineTotalCents(toCents(unitP), qty, entry.promoDeal);
+        lineTotalsByStore[st.id] = fromCents(promoCalc.lineTotalCents);
+        promoSavingsByStore[st.id] = fromCents(promoCalc.promoSavingsCents);
       });
 
-      // Only compare across active stores that actually have a verified price (> $0.00)
+      // Compare across active stores using promo-adjusted line total!
       const verifiedStores = storeIds.filter(
         (sId) => toCents(pricesByStore[sId]) > 0
       );
 
       let assignedStore: StoreId =
         verifiedStores[0] || cheapestSingleStore?.storeId || storeIds[0] || 'walmart';
+      let minLineCents = verifiedStores.length > 0 ? Infinity : 0;
+      let maxLineCents = verifiedStores.length > 0 ? -Infinity : 0;
       let minUnitCents = verifiedStores.length > 0 ? Infinity : 0;
       let maxUnitCents = verifiedStores.length > 0 ? -Infinity : 0;
 
       verifiedStores.forEach((sId) => {
-        const pCents = toCents(pricesByStore[sId]);
-        if (pCents < minUnitCents) {
-          minUnitCents = pCents;
+        const lineCents = toCents(lineTotalsByStore[sId]);
+        const unitCents = toCents(pricesByStore[sId]);
+        if (lineCents < minLineCents) {
+          minLineCents = lineCents;
           assignedStore = sId;
         }
-        if (pCents > maxUnitCents) {
-          maxUnitCents = pCents;
+        if (lineCents > maxLineCents) {
+          maxLineCents = lineCents;
         }
+        if (unitCents < minUnitCents) minUnitCents = unitCents;
+        if (unitCents > maxUnitCents) maxUnitCents = unitCents;
       });
 
       const finalStore: StoreId =
@@ -1291,32 +1683,32 @@ export default function App() {
 
       const chosenUnitPrice =
         verifiedStores.length > 0 ? pricesByStore[finalStore] : 0;
-      const lineTotalCents = calcLineTotalCents(chosenUnitPrice, qty);
+      const lineTotalCents =
+        verifiedStores.length > 0 ? toCents(lineTotalsByStore[finalStore]) : 0;
       const lineTotal = fromCents(lineTotalCents);
+      const promoSavings =
+        verifiedStores.length > 0 ? promoSavingsByStore[finalStore] || 0 : 0;
 
-      const singleStoreUnitPrice =
+      const bestSingleLineTotalCents =
         toCents(pricesByStore[cheapestSingleStore.storeId]) > 0
-          ? pricesByStore[cheapestSingleStore.storeId]
+          ? toCents(lineTotalsByStore[cheapestSingleStore.storeId])
           : 0;
-      const bestSingleLineTotalCents = calcLineTotalCents(singleStoreUnitPrice, qty);
       const bestSingleLineTotal = fromCents(bestSingleLineTotalCents);
 
-      const unitSavedCents =
+      const savedVsHighest =
         verifiedStores.length > 0
-          ? Math.max(0, maxUnitCents - toCents(chosenUnitPrice))
+          ? fromCents(Math.max(0, maxLineCents - lineTotalCents))
           : 0;
-      const savedVsHighest = fromCents(
-        calcLineTotalCents(fromCents(unitSavedCents), qty)
-      );
       const unitSpread =
         verifiedStores.length > 0
           ? fromCents(Math.max(0, maxUnitCents - minUnitCents))
           : 0;
 
-      // Deterministic unit normalization for this grocery item at its verified price
+      // Deterministic unit normalization for this grocery item at its effective per-unit price
+      const effectivePerUnitAfterPromo = qty > 0 && lineTotalCents > 0 ? fromCents(Math.round(lineTotalCents / qty)) : chosenUnitPrice;
       const parsedPkg = parseCatalogUnitString(item.unit, item.category);
       const normalizedUnit = normalizeShelfTagPrice({
-        totalPrice: chosenUnitPrice,
+        totalPrice: effectivePerUnitAfterPromo,
         quantityCount: parsedPkg.quantityCount,
         unitAmount: parsedPkg.unitAmount,
         unitType: parsedPkg.unitType,
@@ -1343,6 +1735,8 @@ export default function App() {
         checked: Boolean(checked),
         pinnedStore: pinnedStore || 'auto',
         pricesByStore,
+        lineTotalsByStore,
+        promoSavingsByStore,
         hasAnyVerifiedPrice: verifiedStores.length > 0,
         minUnitPrice: fromCents(minUnitCents === Infinity ? 0 : minUnitCents),
         maxUnitPrice: fromCents(maxUnitCents === -Infinity ? 0 : maxUnitCents),
@@ -1351,6 +1745,7 @@ export default function App() {
         chosenStore: finalStore,
         chosenUnitPrice,
         lineTotal,
+        promoSavings,
         bestSingleLineTotal,
         savedVsHighest,
         normalizedUnit,
@@ -1414,6 +1809,8 @@ export default function App() {
 
     let splitSubtotalCents = 0;
     let splitTaxCents = 0;
+    let splitFoodTaxCents = 0;
+    let splitNonFoodTaxCents = 0;
     let splitGasCents = 0;
     let activeStoresVisited = 0;
 
@@ -1422,12 +1819,25 @@ export default function App() {
       if (storeItems.length > 0) {
         activeStoresVisited += 1;
         const branch = getStoreBranch(sId, currentRegion);
-        const subCents = storeItems.reduce(
-          (acc, el) => acc + toCents(el.lineTotal),
-          0
-        );
+        const storeFoodRate = foodTaxOverride !== null ? foodTaxOverride : branch.taxRate;
+        const storeNonFoodRate = effectiveNonFoodTaxRate;
+        let subFoodCents = 0;
+        let subNonFoodCents = 0;
+        storeItems.forEach((el) => {
+          const c = toCents(el.lineTotal);
+          if (isNonFoodCategory(el.item.category)) {
+            subNonFoodCents += c;
+          } else {
+            subFoodCents += c;
+          }
+        });
+        const subCents = subFoodCents + subNonFoodCents;
+        const fTax = calcTaxCents(subFoodCents, storeFoodRate);
+        const nfTax = calcTaxCents(subNonFoodCents, storeNonFoodRate);
         splitSubtotalCents += subCents;
-        splitTaxCents += calcTaxCents(subCents, branch.taxRate);
+        splitFoodTaxCents += fTax;
+        splitNonFoodTaxCents += nfTax;
+        splitTaxCents += fTax + nfTax;
         if (includeGasEstimate) {
           splitGasCents += toCents(
             ((branch.distanceMiles * 2) / 25) * currentRegion.gasPricePerGallon
@@ -1444,6 +1854,8 @@ export default function App() {
     const totalSavingsOverWorstSingle = fromCents(
       Math.max(0, toCents(highestSingleStore.grandTotal) - splitGrandTotalCents)
     );
+    const isSplitWorthIt =
+      activeStoresVisited >= 2 && extraSavingsOverBestSingle >= minSplitSavingsDollars;
 
     return {
       singleStoreTotals,
@@ -1454,12 +1866,15 @@ export default function App() {
       lineComparisons,
       buckets,
       splitSubtotal: fromCents(splitSubtotalCents),
+      splitFoodTax: fromCents(splitFoodTaxCents),
+      splitNonFoodTax: fromCents(splitNonFoodTaxCents),
       splitTax: fromCents(splitTaxCents),
       splitGas: fromCents(splitGasCents),
       splitGrandTotal,
       activeStoresVisited,
       extraSavingsOverBestSingle,
       totalSavingsOverWorstSingle,
+      isSplitWorthIt,
       totalTempEstimates,
       totalUnverifiedSlots,
     };
@@ -1474,7 +1889,75 @@ export default function App() {
     allStoreMetadataMap,
     dataMode,
     fillUnverifiedOffline,
+    foodTaxOverride,
+    effectiveNonFoodTaxRate,
+    minSplitSavingsDollars,
   ]);
+
+  // Share or copy a clean per-store text checklist (supports Split-Store individual stops or 1-Store winner)
+  const handleSharePerStoreList = async (targetStoreId: StoreId) => {
+    const storeMeta = getStoreMeta(targetStoreId);
+    const branch = getStoreBranch(targetStoreId, currentRegion);
+    const rowsForStore =
+      strategyMode === 'go_individually'
+        ? pricingAnalysis.lineComparisons.filter((r) => r.chosenStore === targetStoreId)
+        : pricingAnalysis.lineComparisons;
+
+    if (rowsForStore.length === 0) return;
+
+    let subCents = 0;
+    let taxCents = 0;
+    const listItems = rowsForStore.map((r) => {
+      const lineTotal =
+        strategyMode === 'go_individually'
+          ? r.lineTotal
+          : r.lineTotalsByStore[targetStoreId] || 0;
+      const entry = getStorePricingEntry(r.item, targetStoreId);
+      const c = toCents(lineTotal);
+      subCents += c;
+      taxCents += calcTaxCents(
+        c,
+        isNonFoodCategory(r.item.category) ? effectiveNonFoodTaxRate : effectiveFoodTaxRate
+      );
+      return {
+        name: r.item.name,
+        unit: r.item.unit,
+        qty: r.qty,
+        category: r.item.category,
+        checked: r.checked,
+        lineTotal,
+        isEstimated: entry.sourceType === 'estimated',
+        promoSummary: formatPromoBadge(entry.promoDeal),
+      };
+    });
+
+    const checklistText = buildStoreShareChecklist({
+      storeName: storeMeta.name,
+      storeAddress: branch.address,
+      zipCode: currentRegion.zip,
+      subtotal: fromCents(subCents),
+      estimatedTax: fromCents(taxCents),
+      items: listItems,
+    });
+
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: `CartScout — ${storeMeta.shortName} List`, text: checklistText });
+        setShareChecklistNote(`Shared ${storeMeta.shortName} list (${rowsForStore.length} items)`);
+      } else {
+        await navigator.clipboard.writeText(checklistText);
+        setShareChecklistNote(`Copied ${storeMeta.shortName} list (${rowsForStore.length} items)`);
+      }
+    } catch {
+      try {
+        await navigator.clipboard.writeText(checklistText);
+        setShareChecklistNote(`Copied ${storeMeta.shortName} list (${rowsForStore.length} items)`);
+      } catch {
+        setShareChecklistNote('Could not copy checklist');
+      }
+    }
+    setTimeout(() => setShareChecklistNote(null), 2800);
+  };
 
   // Sorted Grocery List Rows (Cheapest Per Item, Total Cost Impact, Biggest Savings Spread, Normalized Unit Rate, or Default)
   const sortedLineComparisons = useMemo(() => {
@@ -3408,8 +3891,35 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Zone 3: Primary Action Buttons (Fetch Online Prices + Scan Tag + Scan Recipe + Scan Receipt) */}
+          {/* Zone 3: Primary Action Buttons (Install PWA + Cloud Sync + Barcode + Fetch Online + Scan Tag) */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <PWAInstallButton />
+
+            <button
+              type="button"
+              onClick={() => setShowCloudSyncDrawer(true)}
+              aria-label="Cloud Sync, Household & Backup"
+              title="Cloud Sync, Household Live Cart & Full Backup/Restore"
+              className="relative inline-flex items-center justify-center gap-1 min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 px-2 sm:px-2.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Cloud className={`w-4 h-4 sm:w-3.5 sm:h-3.5 ${activeHouseholdId || isCloudSignedIn ? 'text-emerald-700' : 'text-slate-600'}`} />
+              <span className="hidden xl:inline">{activeHouseholdId ? 'Synced' : 'Cloud'}</span>
+              {(activeHouseholdId || isCloudSignedIn) && (
+                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowBarcodeModal(true)}
+              aria-label="Scan product UPC barcode"
+              title="Scan product UPC barcode to match exact sizes & personal pricebook"
+              className="inline-flex items-center justify-center gap-1 min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 px-2 sm:px-2.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Barcode className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-700" />
+              <span className="hidden lg:inline">UPC</span>
+            </button>
+
             <button
               type="button"
               disabled={isRefreshingPrices}
@@ -3433,12 +3943,13 @@ export default function App() {
               ) : dataMode === 'online' ? (
                 <>
                   <Globe className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Fetch Online Prices</span>
+                  <span className="hidden sm:inline">Fetch Online Prices</span>
+                  <span className="sm:hidden">Fetch</span>
                 </>
               ) : (
                 <>
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Sync Local Prices</span>
+                  <span>Sync Local</span>
                 </>
               )}
             </button>
@@ -3467,7 +3978,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => openRecipeReceiptStudio('recipes', 'recipe')}
-              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="hidden 2xl:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               title="Scan a recipe into Recipe Manager and 1-click add ingredients to your list"
             >
               <BookOpen className="w-3.5 h-3.5 text-emerald-700" />
@@ -3477,7 +3988,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => openRecipeReceiptStudio('receipts', 'receipt')}
-              className="hidden xl:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="hidden 2xl:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               title="Scan a store receipt to track prices and update store comparison totals"
             >
               <Receipt className="w-3.5 h-3.5 text-emerald-700" />
@@ -4205,43 +4716,152 @@ export default function App() {
                   </button>
                 </form>
               </div>
+
+              {/* Tax Split Overrides (Food vs Non-Food) & Split-Trip "Worth It?" Threshold */}
+              <div className="pt-4 border-t border-slate-200 grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div className="text-xs font-bold text-slate-900">
+                      Store Tax Split ({currentRegion.state} Defaults)
+                    </div>
+                    {(foodTaxOverride !== null || nonFoodTaxOverride !== null) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFoodTaxOverride(null);
+                          setNonFoodTaxOverride(null);
+                        }}
+                        className="text-[11px] font-semibold text-emerald-700 hover:underline cursor-pointer"
+                      >
+                        Reset Auto
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Food items use Food Tax; Household / paper goods use Non-Food Tax.
+                  </p>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Food Tax (%)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        max="25"
+                        value={Number((effectiveFoodTaxRate * 100).toFixed(2))}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          setFoodTaxOverride(Number.isFinite(v) && v >= 0 ? Math.min(25, v) / 100 : 0);
+                        }}
+                        className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-300 rounded-md focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-600"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Non-Food / Household (%)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        max="25"
+                        value={Number((effectiveNonFoodTaxRate * 100).toFixed(2))}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          setNonFoodTaxOverride(Number.isFinite(v) && v >= 0 ? Math.min(25, v) / 100 : 0);
+                        }}
+                        className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-300 rounded-md focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-600"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+                  <div className="text-xs font-bold text-slate-900">
+                    Split-Trip &ldquo;Worth It?&rdquo; Minimum Savings
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Only recommend splitting across multiple stores if net savings (after tax &amp; gas) beats your threshold.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[3, 5, 8, 10, 15].map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() => setMinSplitSavingsDollars(amt)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-mono font-semibold border transition-colors cursor-pointer ${
+                          minSplitSavingsDollars === amt
+                            ? 'bg-emerald-700 text-white border-emerald-700'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        ${amt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 
-          {/* Strategy Mode Selector Bar + Non-Clipping Pricing Toggles */}
+          {/* Strategy Mode Selector Bar + Shop Mode Toggle + Non-Clipping Pricing Toggles */}
           <div className="pt-2.5 sm:pt-4 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 sm:gap-4">
-            {/* Primary Mode Toggle: Best Overall vs Go Individually */}
-            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 sm:gap-2 p-1 bg-slate-100 rounded-xl w-full sm:w-fit">
+            {/* Primary Mode Toggle: Best Overall vs Go Individually + In-Store Shop Mode */}
+            <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-1.5 sm:gap-2 p-1 bg-slate-100 rounded-xl w-full sm:w-fit">
               <button
                 type="button"
-                onClick={() => setStrategyMode('best_overall')}
-                className={`inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 min-h-[42px] sm:min-h-0 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                  strategyMode === 'best_overall'
+                onClick={() => {
+                  setInStoreShopMode(false);
+                  setStrategyMode('best_overall');
+                }}
+                className={`inline-flex items-center justify-center gap-1 sm:gap-2 px-2 sm:px-3.5 min-h-[42px] sm:min-h-0 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  !inStoreShopMode && strategyMode === 'best_overall'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Store className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-700 shrink-0" />
-                <span className="truncate">1-Store Trip</span>
-                <span className="font-mono text-emerald-700">
+                <span className="truncate">1-Store</span>
+                <span className="font-mono text-emerald-700 hidden sm:inline">
                   ${pricingAnalysis.cheapestSingleStore.grandTotal.toFixed(2)}
                 </span>
               </button>
 
               <button
                 type="button"
-                onClick={() => setStrategyMode('go_individually')}
-                className={`inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 min-h-[42px] sm:min-h-0 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                  strategyMode === 'go_individually'
+                onClick={() => {
+                  setInStoreShopMode(false);
+                  setStrategyMode('go_individually');
+                }}
+                className={`inline-flex items-center justify-center gap-1 sm:gap-2 px-2 sm:px-3.5 min-h-[42px] sm:min-h-0 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  !inStoreShopMode && strategyMode === 'go_individually'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Split className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-700 shrink-0" />
-                <span className="truncate">Split-Store</span>
-                <span className="font-mono text-emerald-700">
+                <span className="truncate">Split</span>
+                <span className="font-mono text-emerald-700 hidden sm:inline">
                   ${pricingAnalysis.splitGrandTotal.toFixed(2)}
                 </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSection('comparator');
+                  setInStoreShopMode((v) => !v);
+                }}
+                className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 min-h-[42px] sm:min-h-0 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  inStoreShopMode
+                    ? 'bg-emerald-700 text-white shadow-xs'
+                    : 'text-emerald-800 hover:bg-white/70'
+                }`}
+              >
+                <ShoppingBasket className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                <span className="truncate">Shop Mode</span>
               </button>
             </div>
 
@@ -4389,8 +5009,56 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="flex-1 max-w-[1360px] w-full mx-auto px-3.5 sm:px-6 py-4 sm:py-8 space-y-4 sm:space-y-6">
-        {/* SECTION 1: GROCERY LIST BUILDER, EDITOR & PRICE COMPARATOR */}
-        {activeSection === 'comparator' && (
+        {/* SECTION 1: GROCERY LIST BUILDER, EDITOR & PRICE COMPARATOR (or IN-STORE SHOP MODE) */}
+        {activeSection === 'comparator' && inStoreShopMode && (
+          <InStoreShopMode
+            items={pricingAnalysis.lineComparisons.map((row) => {
+              const targetStore =
+                strategyMode === 'go_individually'
+                  ? row.chosenStore
+                  : pricingAnalysis.cheapestSingleStore.storeId;
+              const entry = getStorePricingEntry(row.item, targetStore);
+              const unitP = row.pricesByStore[targetStore] || 0;
+              const lineT =
+                strategyMode === 'go_individually'
+                  ? row.lineTotal
+                  : row.lineTotalsByStore[targetStore] || 0;
+              const promoSav =
+                strategyMode === 'go_individually'
+                  ? row.promoSavings
+                  : row.promoSavingsByStore[targetStore] || 0;
+              return {
+                item: row.item,
+                qty: row.qty,
+                checked: row.checked,
+                assignedStoreId: targetStore,
+                assignedStoreName: getStoreMeta(targetStore).shortName,
+                unitPrice: unitP,
+                lineTotal: lineT,
+                promoSavings: promoSav,
+                pricingEntry: entry,
+                isEstimated: entry.sourceType === 'estimated' && toCents(unitP) > 0,
+              };
+            })}
+            activeStores={activeStoreIds.map((id) => getStoreMeta(id))}
+            storeAddresses={Object.fromEntries(
+              activeStoreIds.map((id) => [id, getStoreBranch(id, currentRegion).address])
+            )}
+            foodTaxRate={effectiveFoodTaxRate}
+            nonFoodTaxRate={effectiveNonFoodTaxRate}
+            zipCode={currentRegion.zip}
+            strategyMode={strategyMode === 'go_individually' ? 'split_store' : 'best_overall'}
+            maxBudget={maxBudget}
+            onToggleChecked={toggleItemChecked}
+            onUpdateQty={updateQty}
+            onQuickSavePrice={(itemId, storeId, newPrice) =>
+              saveQuickCellPrice(itemId, storeId, newPrice.toFixed(2))
+            }
+            onExitShopMode={() => setInStoreShopMode(false)}
+          />
+        )}
+
+        {activeSection === 'comparator' && !inStoreShopMode && (
           <div className="space-y-4 sm:space-y-6">
             {/* Maximum Trip Budget Guardrail & Over-Budget Alert Banner */}
             <BudgetGuardrailBanner
@@ -4504,27 +5172,108 @@ export default function App() {
                       <div className="text-right text-xs text-slate-500 font-mono tabular-nums">
                         <div>Subtotal: ${storeSummary.subtotal.toFixed(2)}</div>
                         <div>
-                          Tax ({(storeSummary.branch.taxRate * 100).toFixed(1)}%): $
-                          {storeSummary.tax.toFixed(2)}
+                          Food Tax ({(storeSummary.foodTaxRate * 100).toFixed(1)}%): $
+                          {storeSummary.foodTax.toFixed(2)}
                         </div>
+                        {storeSummary.nonFoodTax > 0 && (
+                          <div>
+                            Non-Food ({(storeSummary.nonFoodTaxRate * 100).toFixed(1)}%): $
+                            {storeSummary.nonFoodTax.toFixed(2)}
+                          </div>
+                        )}
+                        {storeSummary.promoSavings > 0 && (
+                          <div className="text-emerald-700 font-semibold">
+                            Promos: -${storeSummary.promoSavings.toFixed(2)}
+                          </div>
+                        )}
                         {includeGasEstimate && (
                           <div>Fuel: +${storeSummary.gasCost.toFixed(2)}</div>
                         )}
                       </div>
                     </div>
 
-                    {storeSummary.estimatedItemCount > 0 && (
-                      <div className="mt-2.5 pt-2 border-t border-amber-100 text-[11px] font-medium text-amber-800 flex items-center justify-between gap-2">
-                        <span>
-                          Includes {storeSummary.estimatedItemCount} temp est.
+                    <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                      {storeSummary.estimatedItemCount > 0 ? (
+                        <span className="text-[11px] font-medium text-amber-800">
+                          Includes {storeSummary.estimatedItemCount} temp est. · <strong>Prices may vary</strong>
                         </span>
-                        <span className="font-semibold">Prices may vary</span>
-                      </div>
-                    )}
+                      ) : (
+                        <span className="text-[11px] text-slate-400">
+                          {storeSummary.pricedItemCount}/{cart.length} priced
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleSharePerStoreList(storeSummary.storeId)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:text-emerald-900 cursor-pointer shrink-0"
+                        title={`Copy or share ${storeSummary.meta.shortName} checklist`}
+                      >
+                        <Share2 className="w-3 h-3" />
+                        <span>Share List</span>
+                      </button>
+                    </div>
                   </div>
                 );
               })}
             </section>
+
+            {/* Split-Trip "Worth It?" Verdict & Per-Store Quick-Share Strip */}
+            {cart.length > 0 && pricingAnalysis.cheapestSingleStore.pricedItemCount > 0 && (
+              <div
+                className={`rounded-xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  pricingAnalysis.isSplitWorthIt
+                    ? 'bg-emerald-50/80 border-emerald-200 text-emerald-950'
+                    : 'bg-slate-50 border-slate-200 text-slate-800'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold flex flex-wrap items-center gap-2">
+                    <span>
+                      {pricingAnalysis.isSplitWorthIt
+                        ? `Worth Splitting: Save +$${pricingAnalysis.extraSavingsOverBestSingle.toFixed(2)} net across ${pricingAnalysis.activeStoresVisited} stops`
+                        : `Stick to 1 Store (${pricingAnalysis.cheapestSingleStore.meta.shortName}): Split saves $${pricingAnalysis.extraSavingsOverBestSingle.toFixed(2)}, below your $${minSplitSavingsDollars.toFixed(0)} threshold`}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span>Min split threshold:</span>
+                    {[3, 5, 8, 10, 15].map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() => setMinSplitSavingsDollars(amt)}
+                        className={`px-1.5 py-0.5 rounded font-mono text-[11px] font-semibold border cursor-pointer ${
+                          minSplitSavingsDollars === amt
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        ${amt}
+                      </button>
+                    ))}
+                    <span className="text-slate-400">·</span>
+                    <span>
+                      Tax split: {(effectiveFoodTaxRate * 100).toFixed(1)}% food / {(effectiveNonFoodTaxRate * 100).toFixed(1)}% non-food
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {shareChecklistNote && (
+                    <span className="text-[11px] font-semibold text-emerald-800 bg-white border border-emerald-200 px-2 py-1 rounded-lg">
+                      {shareChecklistNote}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setInStoreShopMode(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
+                  >
+                    <ShoppingBasket className="w-3.5 h-3.5" />
+                    <span>Open In-Store Shop Mode</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Geographic Coordinate Map & Split-Store Distance Cost Visualizer */}
             <StoreDistanceMapVisualizer
@@ -5592,6 +6341,40 @@ export default function App() {
                   </div>
                 ) : (
                   <>
+                    {/* Quick-Add Frequently Bought & Past Receipt Staples Strip */}
+                    {frequentlyBoughtStaples.length > 0 && (
+                      <div className="px-4 py-2.5 bg-slate-50/90 border-b border-slate-200 flex items-center gap-2 overflow-x-auto">
+                        <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wide whitespace-nowrap shrink-0">
+                          Quick-Add Staples:
+                        </span>
+                        {frequentlyBoughtStaples.map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => {
+                              const itemToAdd: GroceryCatalogItem = st.catalogItem || {
+                                id: st.id,
+                                name: st.name,
+                                unit: st.unit,
+                                category: st.category,
+                                prices: {},
+                              };
+                              setCart((prev) => [
+                                ...prev,
+                                { item: itemToAdd, qty: 1, pinnedStore: 'auto', checked: false },
+                              ]);
+                              setPriceStatusMessage(`Added ${st.name} to your shopping list.`);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/60 text-xs font-medium text-slate-800 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                          >
+                            <Plus className="w-3 h-3 text-emerald-700" />
+                            <span>{st.name}</span>
+                            <span className="text-[10px] text-slate-400">{st.badge}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
                     {/* MOBILE-OPTIMIZED GROCERY ITEM CARDS (Zero Horizontal Scroll, Large Touch Targets) */}
                     <div className="md:hidden divide-y divide-slate-200">
                       {sortedLineComparisons.map((row) => {
@@ -5830,25 +6613,36 @@ export default function App() {
                                   hasPrice && pricingEntry.sourceType === 'online';
                                 const isEstimatedPrice =
                                   hasPrice && pricingEntry.sourceType === 'estimated';
+                                const promoBadge = formatPromoBadge(pricingEntry.promoDeal);
+                                const freshness = getPriceFreshness(pricingEntry);
                                 const storeMeta = getStoreMeta(sId);
                                 const directSiteUrl =
                                   (isOnlinePrice && pricingEntry.sourceUrl) ||
                                   buildStoreItemSearchUrl(sId, item.name, storeMeta.name);
                                 const displayDomain = getStoreDisplayDomain(sId, storeMeta.name);
-                                const totalP = fromCents(calcLineTotalCents(unitP, qty));
+                                const totalP =
+                                  row.lineTotalsByStore[sId] ??
+                                  fromCents(calcLineTotalCents(unitP, qty));
                                 const isLowest = hasPrice && cheapestAutoStore === sId;
                                 const isQuickEditing =
                                   quickEditCell?.itemId === item.id &&
                                   quickEditCell?.storeId === sId;
 
                                 if (isQuickEditing) {
+                                  const commitQuickEdit = () =>
+                                    saveQuickCellPrice(
+                                      item.id,
+                                      sId,
+                                      quickEditCell.value,
+                                      buildPromoDealFromQuickEdit(quickEditCell)
+                                    );
                                   return (
                                     <div
                                       key={sId}
-                                      className="p-2 rounded-lg border-2 border-emerald-600 bg-white shadow-sm flex flex-col gap-1.5"
+                                      className="col-span-full p-2.5 rounded-lg border-2 border-emerald-600 bg-white shadow-sm flex flex-col gap-2"
                                     >
-                                      <div className="font-sans text-[10px] font-semibold text-emerald-800 truncate flex items-center justify-between gap-1">
-                                        <span className="truncate">{storeMeta.shortName} $/ea</span>
+                                      <div className="font-sans text-[11px] font-semibold text-emerald-800 truncate flex items-center justify-between gap-1">
+                                        <span className="truncate">{storeMeta.shortName} $/ea &amp; Promo Deal</span>
                                         <a
                                           href={directSiteUrl}
                                           target="_blank"
@@ -5859,7 +6653,7 @@ export default function App() {
                                           <ExternalLink className="w-2.5 h-2.5" />
                                         </a>
                                       </div>
-                                      <div className="flex items-center gap-1">
+                                      <div className="flex items-center gap-1.5">
                                         <input
                                           type="number"
                                           inputMode="decimal"
@@ -5868,72 +6662,131 @@ export default function App() {
                                           autoFocus
                                           value={quickEditCell.value}
                                           onChange={(e) =>
-                                            setQuickEditCell({
-                                              itemId: item.id,
-                                              storeId: sId,
-                                              value: e.target.value,
-                                            })
-                                          }
-                                          onKeyDown={(e) => {
-                                            if (e.key === 'Enter') {
-                                              saveQuickCellPrice(
-                                                item.id,
-                                                sId,
-                                                quickEditCell.value
-                                              );
-                                            } else if (e.key === 'Escape') {
-                                              setQuickEditCell(null);
-                                            }
-                                          }}
-                                          placeholder={isEstimatedPrice ? unitP.toFixed(2) : '0.00'}
-                                          className="w-full min-w-0 px-1.5 py-1.5 text-base font-mono font-bold text-slate-900 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-emerald-600"
-                                        />
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            saveQuickCellPrice(
-                                              item.id,
-                                              sId,
-                                              quickEditCell.value
+                                            setQuickEditCell((prev) =>
+                                              prev ? { ...prev, value: e.target.value } : null
                                             )
                                           }
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') commitQuickEdit();
+                                            else if (e.key === 'Escape') setQuickEditCell(null);
+                                          }}
+                                          placeholder={isEstimatedPrice ? unitP.toFixed(2) : '0.00'}
+                                          className="w-24 px-2 py-1.5 text-base font-mono font-bold text-slate-900 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-emerald-600"
+                                        />
+                                        <select
+                                          value={quickEditCell.promoType || 'none'}
+                                          onChange={(e) =>
+                                            setQuickEditCell((prev) =>
+                                              prev
+                                                ? {
+                                                    ...prev,
+                                                    promoType: e.target.value as PromoDealConfig['type'],
+                                                    promoBuyQty: prev.promoBuyQty || '2',
+                                                  }
+                                                : null
+                                            )
+                                          }
+                                          className="flex-1 min-w-0 px-2 py-1.5 text-xs font-sans bg-slate-50 border border-slate-300 rounded"
+                                        >
+                                          <option value="none">No Promo</option>
+                                          <option value="bogo_free">BOGO Free</option>
+                                          <option value="bogo_half">BOGO 50% Off</option>
+                                          <option value="multi_buy">Multi-Buy (e.g. 2 for $5)</option>
+                                          <option value="coupon_off">Digital Coupon ($ off)</option>
+                                        </select>
+                                        <button
+                                          type="button"
+                                          onClick={commitQuickEdit}
                                           title="Save exact price"
                                           className="w-9 h-9 flex items-center justify-center rounded bg-emerald-700 text-white hover:bg-emerald-800 shrink-0"
                                         >
                                           <Check className="w-4 h-4" />
                                         </button>
                                       </div>
+                                      {quickEditCell.promoType === 'multi_buy' && (
+                                        <div className="flex items-center gap-1.5 text-xs font-sans">
+                                          <input
+                                            type="number"
+                                            min="2"
+                                            value={quickEditCell.promoBuyQty || '2'}
+                                            onChange={(e) =>
+                                              setQuickEditCell((prev) =>
+                                                prev ? { ...prev, promoBuyQty: e.target.value } : null
+                                              )
+                                            }
+                                            className="w-14 px-2 py-1 font-mono border border-slate-300 rounded"
+                                          />
+                                          <span>for $</span>
+                                          <input
+                                            type="number"
+                                            step="0.01"
+                                            min="0.01"
+                                            placeholder="5.00"
+                                            value={quickEditCell.promoForTotal || ''}
+                                            onChange={(e) =>
+                                              setQuickEditCell((prev) =>
+                                                prev ? { ...prev, promoForTotal: e.target.value } : null
+                                              )
+                                            }
+                                            className="w-20 px-2 py-1 font-mono border border-slate-300 rounded"
+                                          />
+                                        </div>
+                                      )}
+                                      {quickEditCell.promoType === 'coupon_off' && (
+                                        <div className="flex items-center gap-1.5 text-xs font-sans">
+                                          <span>Coupon off: -$</span>
+                                          <input
+                                            type="number"
+                                            step="0.01"
+                                            min="0.01"
+                                            placeholder="1.00"
+                                            value={quickEditCell.promoCouponAmount || ''}
+                                            onChange={(e) =>
+                                              setQuickEditCell((prev) =>
+                                                prev ? { ...prev, promoCouponAmount: e.target.value } : null
+                                              )
+                                            }
+                                            className="w-20 px-2 py-1 font-mono border border-slate-300 rounded"
+                                          />
+                                        </div>
+                                      )}
                                     </div>
                                   );
                                 }
+
+                                const openMobileQuickEdit = () =>
+                                  setQuickEditCell({
+                                    itemId: item.id,
+                                    storeId: sId,
+                                    value: hasPrice && !isEstimatedPrice ? unitP.toFixed(2) : '',
+                                    promoType: pricingEntry.promoDeal?.type || 'none',
+                                    promoBuyQty: pricingEntry.promoDeal?.buyQty
+                                      ? String(pricingEntry.promoDeal.buyQty)
+                                      : '2',
+                                    promoForTotal: pricingEntry.promoDeal?.forTotal
+                                      ? String(pricingEntry.promoDeal.forTotal)
+                                      : '',
+                                    promoCouponAmount: pricingEntry.promoDeal?.couponAmount
+                                      ? String(pricingEntry.promoDeal.couponAmount)
+                                      : '',
+                                  });
 
                                 return (
                                   <div
                                     key={sId}
                                     role="button"
                                     tabIndex={0}
-                                    onClick={() =>
-                                      setQuickEditCell({
-                                        itemId: item.id,
-                                        storeId: sId,
-                                        value: hasPrice && !isEstimatedPrice ? unitP.toFixed(2) : '',
-                                      })
-                                    }
+                                    onClick={openMobileQuickEdit}
                                     onKeyDown={(e) => {
                                       if (e.key === 'Enter' || e.key === ' ') {
                                         e.preventDefault();
-                                        setQuickEditCell({
-                                          itemId: item.id,
-                                          storeId: sId,
-                                          value:
-                                            hasPrice && !isEstimatedPrice ? unitP.toFixed(2) : '',
-                                        });
+                                        openMobileQuickEdit();
                                       }
                                     }}
                                     title={
                                       isEstimatedPrice
                                         ? 'Temporary offline estimate (prices may vary) — Tap to enter your verified shelf price'
-                                        : 'Quick Edit Price: Tap to set exact store price'
+                                        : 'Quick Edit Price & Promo: Tap to set exact store price or BOGO/coupon'
                                     }
                                     className={`p-2 min-h-[68px] rounded-lg border text-left transition-colors cursor-pointer flex flex-col justify-between ${
                                       isEstimatedPrice
@@ -5970,6 +6823,17 @@ export default function App() {
                                           <div className="text-[10px] text-slate-400">
                                             {isEstimatedPrice ? '~' : ''}${unitP.toFixed(2)}/ea
                                           </div>
+                                          {promoBadge && (
+                                            <div className="mt-0.5 font-sans text-[9px] font-bold text-emerald-800 bg-emerald-100 rounded px-1 py-0.5 truncate">
+                                              {promoBadge}
+                                            </div>
+                                          )}
+                                          {freshness.isStale && (
+                                            <div className="mt-0.5 font-sans text-[9px] font-semibold text-amber-800 inline-flex items-center gap-0.5">
+                                              <Clock className="w-2.5 h-2.5" />
+                                              <span>{freshness.shortLabel}</span>
+                                            </div>
+                                          )}
                                         </>
                                       ) : (
                                         <>
@@ -6471,10 +7335,14 @@ export default function App() {
                               {activeStoreIds.map((sId) => {
                                 const unitP = pricesByStore[sId] || 0;
                                 const hasPrice = toCents(unitP) > 0;
-                                const totalP = fromCents(calcLineTotalCents(unitP, qty));
+                                const totalP =
+                                  row.lineTotalsByStore[sId] ??
+                                  fromCents(calcLineTotalCents(unitP, qty));
                                 const isLowest = hasPrice && cheapestAutoStore === sId;
                                 const pricingEntry = getStorePricingEntry(item, sId);
-                                const promo = pricingEntry.promoLabel;
+                                const promoBadge = formatPromoBadge(pricingEntry.promoDeal);
+                                const promo = promoBadge || pricingEntry.promoLabel;
+                                const freshness = getPriceFreshness(pricingEntry);
                                 const isOnlinePrice =
                                   hasPrice && pricingEntry.sourceType === 'online';
                                 const isEstimatedPrice =
@@ -6489,6 +7357,13 @@ export default function App() {
                                   quickEditCell?.storeId === sId;
 
                                 if (isQuickEditing) {
+                                  const commitDesktopEdit = () =>
+                                    saveQuickCellPrice(
+                                      item.id,
+                                      sId,
+                                      quickEditCell.value,
+                                      buildPromoDealFromQuickEdit(quickEditCell)
+                                    );
                                   return (
                                     <td
                                       key={sId}
@@ -6504,52 +7379,104 @@ export default function App() {
                                           autoFocus
                                           value={quickEditCell.value}
                                           onChange={(e) =>
-                                            setQuickEditCell({
-                                              itemId: item.id,
-                                              storeId: sId,
-                                              value: e.target.value,
-                                            })
+                                            setQuickEditCell((prev) =>
+                                              prev ? { ...prev, value: e.target.value } : null
+                                            )
                                           }
                                           onKeyDown={(e) => {
-                                            if (e.key === 'Enter') {
-                                              saveQuickCellPrice(
-                                                item.id,
-                                                sId,
-                                                quickEditCell.value
-                                              );
-                                            } else if (e.key === 'Escape') {
-                                              setQuickEditCell(null);
-                                            }
+                                            if (e.key === 'Enter') commitDesktopEdit();
+                                            else if (e.key === 'Escape') setQuickEditCell(null);
                                           }}
                                           placeholder={isEstimatedPrice ? unitP.toFixed(2) : '0.00'}
                                           className="w-16 px-1.5 py-1 text-xs font-mono font-bold text-right text-slate-900 bg-white border border-emerald-600 rounded focus:outline-none"
                                         />
                                         <button
                                           type="button"
-                                          onClick={() =>
-                                            saveQuickCellPrice(
-                                              item.id,
-                                              sId,
-                                              quickEditCell.value
-                                            )
-                                          }
-                                          title="Save exact price"
+                                          onClick={commitDesktopEdit}
+                                          title="Save exact price & promo"
                                           className="p-1 rounded bg-emerald-700 text-white hover:bg-emerald-800 cursor-pointer"
                                         >
                                           <Check className="w-3 h-3" />
                                         </button>
                                       </div>
-                                      <div className="flex items-center justify-end gap-1.5 text-[10px] font-sans text-emerald-800 mt-0.5">
-                                        <span>Unit (/ea)</span>
-                                        <a
-                                          href={directSiteUrl}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="inline-flex items-center gap-0.5 font-semibold text-emerald-700 hover:underline"
+                                      <div className="mt-1 flex flex-col items-end gap-1 font-sans">
+                                        <select
+                                          value={quickEditCell.promoType || 'none'}
+                                          onChange={(e) =>
+                                            setQuickEditCell((prev) =>
+                                              prev
+                                                ? {
+                                                    ...prev,
+                                                    promoType: e.target.value as PromoDealConfig['type'],
+                                                    promoBuyQty: prev.promoBuyQty || '2',
+                                                  }
+                                                : null
+                                            )
+                                          }
+                                          className="w-28 px-1 py-0.5 text-[10px] bg-white border border-slate-300 rounded"
                                         >
-                                          <span>{displayDomain}</span>
-                                          <ExternalLink className="w-2.5 h-2.5" />
-                                        </a>
+                                          <option value="none">No Promo</option>
+                                          <option value="bogo_free">BOGO Free</option>
+                                          <option value="bogo_half">BOGO 50%</option>
+                                          <option value="multi_buy">Multi-Buy</option>
+                                          <option value="coupon_off">-$ Coupon</option>
+                                        </select>
+                                        {quickEditCell.promoType === 'multi_buy' && (
+                                          <div className="flex items-center gap-1 text-[10px]">
+                                            <input
+                                              type="number"
+                                              min="2"
+                                              value={quickEditCell.promoBuyQty || '2'}
+                                              onChange={(e) =>
+                                                setQuickEditCell((prev) =>
+                                                  prev ? { ...prev, promoBuyQty: e.target.value } : null
+                                                )
+                                              }
+                                              className="w-9 px-1 py-0.5 font-mono border border-slate-300 rounded bg-white"
+                                            />
+                                            <span>/$</span>
+                                            <input
+                                              type="number"
+                                              step="0.01"
+                                              placeholder="5.00"
+                                              value={quickEditCell.promoForTotal || ''}
+                                              onChange={(e) =>
+                                                setQuickEditCell((prev) =>
+                                                  prev ? { ...prev, promoForTotal: e.target.value } : null
+                                                )
+                                              }
+                                              className="w-12 px-1 py-0.5 font-mono border border-slate-300 rounded bg-white"
+                                            />
+                                          </div>
+                                        )}
+                                        {quickEditCell.promoType === 'coupon_off' && (
+                                          <div className="flex items-center gap-1 text-[10px]">
+                                            <span>-$</span>
+                                            <input
+                                              type="number"
+                                              step="0.01"
+                                              placeholder="1.00"
+                                              value={quickEditCell.promoCouponAmount || ''}
+                                              onChange={(e) =>
+                                                setQuickEditCell((prev) =>
+                                                  prev ? { ...prev, promoCouponAmount: e.target.value } : null
+                                                )
+                                              }
+                                              className="w-14 px-1 py-0.5 font-mono border border-slate-300 rounded bg-white"
+                                            />
+                                          </div>
+                                        )}
+                                        <div className="flex items-center justify-end gap-1.5 text-[10px] text-emerald-800">
+                                          <a
+                                            href={directSiteUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex items-center gap-0.5 font-semibold text-emerald-700 hover:underline"
+                                          >
+                                            <span>{displayDomain}</span>
+                                            <ExternalLink className="w-2.5 h-2.5" />
+                                          </a>
+                                        </div>
                                       </div>
                                     </td>
                                   );
@@ -6563,12 +7490,22 @@ export default function App() {
                                         itemId: item.id,
                                         storeId: sId,
                                         value: hasPrice && !isEstimatedPrice ? unitP.toFixed(2) : '',
+                                        promoType: pricingEntry.promoDeal?.type || 'none',
+                                        promoBuyQty: pricingEntry.promoDeal?.buyQty
+                                          ? String(pricingEntry.promoDeal.buyQty)
+                                          : '2',
+                                        promoForTotal: pricingEntry.promoDeal?.forTotal
+                                          ? String(pricingEntry.promoDeal.forTotal)
+                                          : '',
+                                        promoCouponAmount: pricingEntry.promoDeal?.couponAmount
+                                          ? String(pricingEntry.promoDeal.couponAmount)
+                                          : '',
                                       })
                                     }
                                     title={
                                       isEstimatedPrice
                                         ? 'Temporary offline estimate (prices may vary) — Click to enter your verified shelf price'
-                                        : 'Quick Edit Price: Click to set exact store price'
+                                        : 'Quick Edit Price & Promo: Click to set exact store price or BOGO/coupon'
                                     }
                                     className={`py-3 px-3 text-right font-mono tabular-nums cursor-pointer hover:bg-slate-100/80 transition-colors group ${
                                       isEstimatedPrice
@@ -6599,6 +7536,12 @@ export default function App() {
                                           {isEstimatedPrice ? '~' : ''}${unitP.toFixed(2)}/ea
                                           {promo && !isEstimatedPrice ? ` · ${promo}` : ''}
                                         </div>
+                                        {freshness.isStale && !isEstimatedPrice && (
+                                          <div className="mt-0.5 inline-flex items-center justify-end gap-0.5 font-sans text-[10px] font-semibold text-amber-700">
+                                            <Clock className="w-2.5 h-2.5" />
+                                            <span>{freshness.shortLabel}</span>
+                                          </div>
+                                        )}
                                         {isEstimatedPrice ? (
                                           <div className="mt-0.5 font-sans text-[10px] font-medium text-amber-700">
                                             Temp est. · prices may vary
@@ -7745,6 +8688,42 @@ export default function App() {
         onImportKeepList={handleImportFromKeepNotes}
         dataMode={dataMode}
         scanKeepEndpoint={getApiEndpoint('/api/scan-keep-note')}
+      />
+
+      {/* Barcode / UPC Pricebook Scanner Modal */}
+      <BarcodeScannerModal
+        isOpen={showBarcodeModal}
+        onClose={() => setShowBarcodeModal(false)}
+        scanBarcodeEndpoint={getApiEndpoint('/api/scan-barcode')}
+        catalogItems={catalogItems}
+        activeStores={activeStoreIds.map((id) => getStoreMeta(id))}
+        onSaveScannedProduct={handleSaveBarcodeProduct}
+      />
+
+      {/* Cloud Sync, Household Live Cart & Full Backup Drawer */}
+      <CloudSyncDrawer
+        isOpen={showCloudSyncDrawer}
+        onClose={() => setShowCloudSyncDrawer(false)}
+        zipCode={zipCode}
+        streetAddress={streetAddress}
+        selectedStoreIds={selectedStoreIds}
+        customStores={customStores}
+        cart={cart.map((e) => ({ item: e.item, qty: e.qty, checked: Boolean(e.checked) }))}
+        catalogItems={catalogItems}
+        settings={{
+          useLoyaltyCards,
+          useStoreBrands,
+          includeGasEstimate,
+          maxBudget,
+          foodTaxOverride,
+          nonFoodTaxOverride,
+          minSplitSavingsDollars,
+        }}
+        activeHouseholdId={activeHouseholdId}
+        onSetActiveHouseholdId={setActiveHouseholdId}
+        onApplyRestoredBackup={handleApplyRestoredBackup}
+        onApplyHouseholdCart={handleApplyHouseholdCart}
+        onCloudUserChange={(u) => setIsCloudSignedIn(Boolean(u))}
       />
 
       {/* Quiet Footer */}

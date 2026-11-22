@@ -64,6 +64,21 @@ interface ChangelogRelease {
 
 const CHANGELOG_RELEASES: ChangelogRelease[] = [
   {
+    version: 'v3.3.0',
+    date: 'November 22, 2026',
+    category: 'Mobile & UX',
+    headline: 'In-Store Shop Mode, UPC Barcode Scanner, Promo Math, Tax Split, PWA & Cloud Household Sync',
+    summary:
+      'Complete shopping-trip upgrade combining an aisle-grouped in-store checklist, UPC barcode pricebook scanner, BOGO/multi-buy/coupon math, food vs. non-food tax split, installable PWA offline caching, and Firebase Cloud/Household live sync.',
+    highlights: [
+      'In-Store Shop Mode & Live Running Basket: Dedicated aisle-grouped checklist with sticky In-Basket, Still-Needed, and Projected Register totals, per-store filter tabs, and 1-tap shelf price overrides.',
+      'Barcode / UPC Pricebook Scanner: Live camera BarcodeDetector + Vision fallback and Open Food Facts lookup to match exact package sizes and save UPCs into your personal pricebook.',
+      'Promo/BOGO/Coupon Math, Stale Badges & Tax Split: Support BOGO Free, BOGO 50%, Multi-Buy (2 for $X), and Digital Clip Coupons per store cell, flag prices older than 30 days as Stale, and split Food vs. Non-Food/Household tax rates.',
+      'Split-Trip "Worth It?" Threshold, Quick-Add Staples & Per-Store Share: Set a minimum net savings threshold to justify splitting stops, 1-tap re-add past receipt staples, and share/copy separate checklists per store.',
+      'Installable PWA & Firebase Cloud/Household Sync: Service Worker offline caching, in-app Install button, Google Sign-In cloud backup/restore, real-time Household shared cart sync, and full local JSON backup/restore.',
+    ],
+  },
+  {
     version: 'v3.2.0',
     date: 'November 22, 2026',
     category: 'Pricing & Math',
