@@ -35,6 +35,7 @@ import {
   StoreAisleOrderMap,
 } from '../utils/shopSmartFeatures';
 import { fromCents, toCents } from '../utils/unitNormalizer';
+import { useLanguage } from '../i18n/LanguageContext';
 
 export interface ShopModeLineItem {
   item: GroceryCatalogItem;
@@ -119,6 +120,8 @@ export default function InStoreShopMode({
   onCompleteTrip,
   onExitShopMode,
 }: InStoreShopModeProps) {
+  const { lang, t, translateCategory } = useLanguage();
+  const isEs = lang === 'es';
   const [storeFilter, setStoreFilter] = useState<StoreId | 'all'>('all');
   const [hideChecked, setHideChecked] = useState<boolean>(false);
   const [editingPriceKey, setEditingPriceKey] = useState<string | null>(null);
@@ -395,14 +398,17 @@ export default function InStoreShopMode({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100">
-                  In-Store Shop Mode
+                  {t('shopModeTitle')}
                 </h2>
                 <span className="text-xs font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                  {basketMetrics.checkedCount}/{basketMetrics.totalCount} in cart
+                  {basketMetrics.checkedCount}/{basketMetrics.totalCount}{' '}
+                  {isEs ? 'en carrito' : 'in cart'}
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                Tap items into basket · Scale weight, OOS, loyalty cards &amp; checkout log
+                {isEs
+                  ? 'Toca artículos para agregar · Báscula, agotados, tarjetas y registro final'
+                  : 'Tap items into basket · Scale weight, OOS, loyalty cards & checkout log'}
               </p>
             </div>
           </div>
@@ -412,23 +418,26 @@ export default function InStoreShopMode({
               type="button"
               onClick={onOpenLoyaltyWallet}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap"
-              title="Open Loyalty Card Barcode Wallet"
+              title={t('loyaltyWalletTitle')}
             >
               <CreditCard className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-              <span>Cards{loyaltyCardCount > 0 ? ` (${loyaltyCardCount})` : ''}</span>
+              <span>
+                {t('cards')}
+                {loyaltyCardCount > 0 ? ` (${loyaltyCardCount})` : ''}
+              </span>
             </button>
             <button
               type="button"
               onClick={() => handleShareStoreList(storeFilter)}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap"
-              title="Copy or share this store checklist"
+              title={isEs ? 'Copiar o compartir lista' : 'Copy or share this store checklist'}
             >
               {typeof navigator !== 'undefined' && 'share' in navigator ? (
                 <Share2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
               ) : (
                 <ClipboardCopy className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
               )}
-              <span className="hidden sm:inline">Share</span>
+              <span className="hidden sm:inline">{isEs ? 'Compartir' : 'Share'}</span>
             </button>
             <button
               type="button"
@@ -437,7 +446,7 @@ export default function InStoreShopMode({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Complete Trip</span>
+              <span>{t('completeTrip')}</span>
             </button>
             <button
               type="button"
@@ -445,7 +454,7 @@ export default function InStoreShopMode({
               className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-lg bg-slate-900 dark:bg-slate-700 text-white text-xs font-semibold hover:bg-slate-800 dark:hover:bg-slate-600 cursor-pointer whitespace-nowrap"
             >
               <X className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Compare</span>
+              <span className="hidden sm:inline">{isEs ? 'Comparar' : 'Compare'}</span>
             </button>
           </div>
         </div>
@@ -454,26 +463,28 @@ export default function InStoreShopMode({
         <div className="grid grid-cols-3 gap-2">
           <div className="rounded-xl bg-emerald-50/80 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900/70 px-3 py-2">
             <div className="text-[10px] font-semibold text-emerald-800 dark:text-emerald-300">
-              In Basket
+              {t('inBasket')}
             </div>
             <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-emerald-900 dark:text-emerald-200">
               ${basketMetrics.inBasketTotal.toFixed(2)}
             </div>
             <div className="text-[10px] text-emerald-700 dark:text-emerald-400">
-              {basketMetrics.checkedCount} checked
+              {basketMetrics.checkedCount} {isEs ? 'marcados' : 'checked'}
             </div>
           </div>
 
           <div className="rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 px-3 py-2">
             <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-              Still Needed
+              {isEs ? 'Por Buscar' : 'Still Needed'}
             </div>
             <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
               ${basketMetrics.remainingTotal.toFixed(2)}
             </div>
             <div className="text-[10px] text-slate-500 dark:text-slate-400">
-              {basketMetrics.remainingCount} left
-              {basketMetrics.outOfStockCount > 0 ? ` · ${basketMetrics.outOfStockCount} OOS` : ''}
+              {basketMetrics.remainingCount} {isEs ? 'faltan' : 'left'}
+              {basketMetrics.outOfStockCount > 0
+                ? ` · ${basketMetrics.outOfStockCount} ${isEs ? 'agot.' : 'OOS'}`
+                : ''}
             </div>
           </div>
 
@@ -489,7 +500,7 @@ export default function InStoreShopMode({
                 isOverBudget ? 'text-red-700 dark:text-red-300' : 'text-slate-300'
               }`}
             >
-              Est. Register
+              {t('estRegister')}
             </div>
             <div
               className={`text-base sm:text-lg font-bold font-mono tabular-nums ${
@@ -505,9 +516,15 @@ export default function InStoreShopMode({
             >
               {maxBudget !== null
                 ? isOverBudget
-                  ? `Over $${maxBudget.toFixed(0)} cap`
+                  ? isEs
+                    ? `Excede $${maxBudget.toFixed(0)}`
+                    : `Over $${maxBudget.toFixed(0)} cap`
+                  : isEs
+                  ? `Dentro de $${maxBudget.toFixed(0)}`
                   : `Within $${maxBudget.toFixed(0)} cap`
-                : `Incl. ${(foodTaxRate * 100).toFixed(1)}% / ${(nonFoodTaxRate * 100).toFixed(1)}% tax`}
+                : `${isEs ? 'Incl.' : 'Incl.'} ${(foodTaxRate * 100).toFixed(1)}% / ${(
+                    nonFoodTaxRate * 100
+                  ).toFixed(1)}% ${isEs ? 'imp.' : 'tax'}`}
             </div>
           </div>
         </div>
@@ -532,7 +549,7 @@ export default function InStoreShopMode({
                   : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
               }`}
             >
-              All Stops ({items.length})
+              {isEs ? 'Todas las Tiendas' : 'All Stops'} ({items.length})
             </button>
             {activeStores
               .filter((st) => (storeCounts[st.id] || 0) > 0)
@@ -563,7 +580,7 @@ export default function InStoreShopMode({
               }`}
             >
               <ListOrdered className="w-3.5 h-3.5" />
-              <span>Aisle Order</span>
+              <span>{t('aisleOrder')}</span>
             </button>
 
             {aisleGroups.length > 1 && (
@@ -584,7 +601,11 @@ export default function InStoreShopMode({
                 className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
               >
                 {aisleGroups.some((g) => !collapsedAisles[g.category])
-                  ? 'Collapse Aisles'
+                  ? isEs
+                    ? 'Contraer Pasillos'
+                    : 'Collapse Aisles'
+                  : isEs
+                  ? 'Expandir Pasillos'
                   : 'Expand Aisles'}
               </button>
             )}
@@ -595,7 +616,7 @@ export default function InStoreShopMode({
                 onChange={(e) => setHideChecked(e.target.checked)}
                 className="rounded border-slate-300 dark:border-slate-600 text-emerald-700 focus:ring-emerald-500"
               />
-              Hide in-cart
+              {isEs ? 'Ocultar marcados' : 'Hide in-cart'}
             </label>
           </div>
         </div>
@@ -605,7 +626,7 @@ export default function InStoreShopMode({
           <div className="mt-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                Walk Order for {activeAisleOrderLabel}
+                {isEs ? 'Orden de Pasillos' : 'Walk Order'} · {activeAisleOrderLabel}
               </div>
               <button
                 type="button"
@@ -613,7 +634,7 @@ export default function InStoreShopMode({
                 className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-400 cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />
-                <span>Reset Default</span>
+                <span>{t('resetDefault')}</span>
               </button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -623,7 +644,7 @@ export default function InStoreShopMode({
                   className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs"
                 >
                   <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
-                    {idx + 1}. {cat}
+                    {idx + 1}. {translateCategory(cat)}
                   </span>
                   <div className="flex items-center gap-1 shrink-0">
                     <button
@@ -706,16 +727,16 @@ export default function InStoreShopMode({
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-                      {category}
+                      {translateCategory(category)}
                     </span>
                     {isAllChecked && (
                       <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                        · Done
+                        · {t('done')}
                       </span>
                     )}
                     {isNonFood && (
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                        · {(nonFoodTaxRate * 100).toFixed(1)}% tax
+                        · {(nonFoodTaxRate * 100).toFixed(1)}% {isEs ? 'imp.' : 'tax'}
                       </span>
                     )}
                   </div>
@@ -1010,17 +1031,17 @@ export default function InStoreShopMode({
                                 title="Enter exact produce or meat scale weight"
                               >
                                 <Scale className="w-3 h-3" />
-                                <span>{row.weightLbs ? `${row.weightLbs.toFixed(2)} lb` : 'Scale'}</span>
+                                <span>{row.weightLbs ? `${row.weightLbs.toFixed(2)} lb` : t('scale')}</span>
                               </button>
 
                               <button
                                 type="button"
                                 onClick={() => onToggleOutOfStock(row.item.id)}
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-amber-800 dark:hover:text-amber-300 hover:border-amber-300 cursor-pointer"
-                                title="Mark Out of Stock — clears from today's aisles and saves for next trip"
+                                title={t('oosTrayHint')}
                               >
                                 <PackageX className="w-3 h-3" />
-                                <span>Out of Stock</span>
+                                <span>{t('outOfStock')}</span>
                               </button>
                             </div>
                           </div>
@@ -1046,7 +1067,7 @@ export default function InStoreShopMode({
             <div className="flex items-center gap-2">
               <PackageX className="w-4 h-4 text-amber-700 dark:text-amber-400" />
               <span className="text-xs font-bold text-amber-950 dark:text-amber-200">
-                Out of Stock — Saved for Next Trip ({outOfStockItems.length})
+                {t('oosTrayTitle')} ({outOfStockItems.length})
               </span>
             </div>
             {showOosTray ? (
@@ -1067,7 +1088,7 @@ export default function InStoreShopMode({
                       {row.item.name} ({row.qty}× {row.item.unit})
                     </div>
                     <div className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
-                      Kept on your list after checkout · Excluded from today&apos;s register total
+                      {t('oosTrayHint')}
                     </div>
                   </div>
                   <button
@@ -1075,7 +1096,7 @@ export default function InStoreShopMode({
                     onClick={() => onToggleOutOfStock(row.item.id)}
                     className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-950 cursor-pointer shrink-0"
                   >
-                    Back in Stock
+                    {t('backInStock')}
                   </button>
                 </div>
               ))}
@@ -1104,10 +1125,10 @@ export default function InStoreShopMode({
                   id="complete-trip-modal-title"
                   className="text-base font-bold text-slate-900 dark:text-slate-100"
                 >
-                  Complete Trip &amp; Log Checkout
+                  {t('checkoutTitle')}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Saves this trip to your Spending &amp; Inflation Tracker
+                  {t('actualRegisterHint')}
                 </p>
               </div>
               <button
@@ -1121,7 +1142,7 @@ export default function InStoreShopMode({
 
             <div className="grid grid-cols-2 gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs">
               <div>
-                <div className="text-slate-500 dark:text-slate-400">CartScout Projection</div>
+                <div className="text-slate-500 dark:text-slate-400">{t('projectedTotal')}</div>
                 <div className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                   $
                   {(basketMetrics.inBasketTotal > 0
@@ -1131,7 +1152,7 @@ export default function InStoreShopMode({
                 </div>
               </div>
               <div>
-                <div className="text-slate-500 dark:text-slate-400">Est. Trip Savings</div>
+                <div className="text-slate-500 dark:text-slate-400">{t('trackedSavings')}</div>
                 <div className="text-lg font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
                   ${Math.max(0, estimatedTripSavings).toFixed(2)}
                 </div>
@@ -1140,7 +1161,7 @@ export default function InStoreShopMode({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Actual Register Total ($)
+                {t('actualRegisterTotal')}
               </label>
               <input
                 type="number"
@@ -1162,8 +1183,9 @@ export default function InStoreShopMode({
                 className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
               />
               <span>
-                Clear checked-off items from my list (Out-of-Stock items stay saved for your next
-                trip)
+                {isEs
+                  ? 'Limpiar artículos marcados de mi lista (los Agotados se conservan para la próxima compra)'
+                  : 'Clear checked-off items from my list (Out-of-Stock items stay saved for your next trip)'}
               </span>
             </label>
 
@@ -1173,13 +1195,13 @@ export default function InStoreShopMode({
                 onClick={() => setShowCompleteModal(false)}
                 className="px-4 min-h-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
               >
-                Cancel
+                {t('cancel')}
               </button>
               <button
                 type="submit"
                 className="flex-1 min-h-[44px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
               >
-                Save Trip to Insights
+                {t('confirmCheckout')}
               </button>
             </div>
           </form>

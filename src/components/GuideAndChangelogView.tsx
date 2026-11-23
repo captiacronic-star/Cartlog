@@ -22,7 +22,9 @@ import {
   ChevronsDownUp,
   Mic,
   CreditCard,
+  Languages,
 } from 'lucide-react';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface GuideAndChangelogViewProps {
   initialTab?: 'guide' | 'changelog';
@@ -70,6 +72,20 @@ interface ChangelogRelease {
 }
 
 const CHANGELOG_RELEASES: ChangelogRelease[] = [
+  {
+    version: 'v3.6.0',
+    date: 'November 22, 2026',
+    category: 'Mobile & UX',
+    headline: 'Full Spanish Language Support (EN / ES) — UI, Voice Add & Bilingual AI Advisor',
+    summary:
+      'Added instant English / Español switching across CartScout with automatic browser-language detection, local persistence, Spanish voice dictation parsing, and bilingual On-Device AICore & cloud Savings Advisor responses.',
+    highlights: [
+      'Instant EN / ES Switcher: Tap the language toggle in the top header to switch immediately between English and Español—persisted locally with zero page reload.',
+      'Spanish Voice-to-List Dictation: Voice Add automatically listens in es-US when Spanish is active and parses Spanish spoken numbers (uno–doce), units (galones, libras, onzas, litros, docenas, cajas, bolsas), conjunctions (y, también, más), and grocery categories.',
+      'Bilingual On-Device AICore & Cloud Advisor: Ask questions in Spanish offline via On-Device AICore or online via gemini-3.1-flash-lite with localized starter prompts and full Spanish route, swap, and meal-plan responses.',
+      'Localized Core Experience: Translated navigation, Shop Mode (including Spanish aisle categories, Scale Weight, Out-of-Stock, and Checkout), Spending & Inflation Insights, Loyalty Card Wallet, Offline banner, PWA Install prompt, and Undo Toast.',
+    ],
+  },
   {
     version: 'v3.5.0',
     date: 'November 22, 2026',
@@ -300,6 +316,7 @@ export default function GuideAndChangelogView({
   onFetchOnlinePrices,
   onOpenKeepImport,
 }: GuideAndChangelogViewProps) {
+  const { lang, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'guide' | 'changelog'>(initialTab);
   const [changelogCategory, setChangelogCategory] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -592,6 +609,39 @@ export default function GuideAndChangelogView({
       onAction: () => onOpenSection('comparator'),
       icon: <CreditCard className="w-4 h-4 text-emerald-700" />,
     },
+    {
+      stepNumber:
+        lang === 'es'
+          ? '15. Idioma Español / Inglés (EN / ES)'
+          : '15. Spanish / English Language Support (EN / ES)',
+      title:
+        lang === 'es'
+          ? 'Cambia entre Español e Inglés al Instante'
+          : 'Switch Between English and Español Instantly',
+      subtitle:
+        lang === 'es'
+          ? 'Interfaz bilingüe, dictado por voz en español y asesor AICore en español'
+          : 'Bilingual UI, Spanish voice dictation & Spanish AICore / cloud advisor',
+      summary:
+        lang === 'es'
+          ? 'CartScout detecta el idioma de tu navegador y te permite alternar entre Español e Inglés desde el botón EN/ES en la barra superior.'
+          : 'CartScout auto-detects your browser language and lets you switch anytime via the EN/ES button in the top header.',
+      bullets:
+        lang === 'es'
+          ? [
+              'Pulsa el botón EN / ES junto al icono de Modo Oscuro para cambiar el idioma al instante sin recargar la página.',
+              'Usa "Dictar por Voz" en español diciendo frases naturales como "2 galones de leche, 3 libras de pollo y una docena de huevos".',
+              'El Asesor de Ahorro responde en español tanto sin conexión (AICore en Dispositivo) como en línea (gemini-3.1-flash-lite).',
+            ]
+          : [
+              'Tap the EN / ES toggle next to the Dark Mode icon in the sticky header to switch languages immediately without reloading.',
+              'Voice Add switches to es-US recognition in Spanish mode and understands Spanish numbers, units (libras, galones, docenas), and categories.',
+              'Both On-Device AICore (offline) and Fast Lookup (gemini-3.1-flash-lite) reply natively in Spanish whenever ES mode is active.',
+            ],
+      actionLabel: lang === 'es' ? 'Abrir Asesor de Ahorro' : 'Open Savings Advisor',
+      onAction: () => onOpenSection('advisor'),
+      icon: <Languages className="w-4 h-4 text-emerald-700" />,
+    },
   ];
 
   const filteredGuideSteps = guideSteps.filter((step) => {
@@ -639,20 +689,22 @@ export default function GuideAndChangelogView({
         <div className="space-y-1">
           <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="font-semibold text-emerald-800 dark:text-emerald-400">
-              CartScout Documentation
+              {t('docLabel')}
             </span>
             <span aria-hidden="true">·</span>
             <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
-              Current Release v3.5.0
+              {lang === 'es' ? 'Versión Actual v3.6.0' : 'Current Release v3.6.0'}
             </span>
             <span aria-hidden="true">·</span>
-            <span>Updated Nov 22, 2026</span>
+            <span>{lang === 'es' ? 'Actualizado 22 Nov 2026' : 'Updated Nov 22, 2026'}</span>
           </div>
           <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">
-            How to Use Guide &amp; Release Changelog
+            {t('docTitle')}
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-400 max-w-2xl leading-relaxed">
-            Step-by-step walkthrough for live online pricing, Voice Add, Offline Temp Fill, collapsible sections, In-Store Shop Mode, Spending &amp; Inflation Insights, Loyalty Barcodes, Dark Mode, Cloud Sync, and every CartScout release.
+            {lang === 'es'
+              ? 'Guía paso a paso para precios en línea, dictado por voz en español, Modo Tienda, gastos e inflación, tarjetas de lealtad, modo oscuro, AICore sin conexión y cada versión de CartScout.'
+              : 'Step-by-step walkthrough for Spanish/English mode, live online pricing, Voice Add, collapsible sections, In-Store Shop Mode, Spending & Inflation Insights, Loyalty Barcodes, Dark Mode, On-Device AICore, Cloud Sync, and every CartScout release.'}
           </p>
         </div>
 
@@ -664,8 +716,8 @@ export default function GuideAndChangelogView({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search guide or updates..."
-              aria-label="Search guide or changelog"
+              placeholder={t('docSearchPlaceholder')}
+              aria-label={t('docSearchPlaceholder')}
               className="w-full pl-9 sm:pl-8 pr-3 py-2 sm:py-1.5 text-base sm:text-xs bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
             />
           </div>
@@ -682,7 +734,7 @@ export default function GuideAndChangelogView({
               }`}
             >
               <BookOpen className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-              <span>Guide ({guideSteps.length})</span>
+              <span>{t('tabGuide')} ({guideSteps.length})</span>
             </button>
             <button
               type="button"
@@ -694,7 +746,7 @@ export default function GuideAndChangelogView({
               }`}
             >
               <History className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-              <span>Changelog ({CHANGELOG_RELEASES.length})</span>
+              <span>{t('tabChangelog')} ({CHANGELOG_RELEASES.length})</span>
             </button>
           </div>
         </div>

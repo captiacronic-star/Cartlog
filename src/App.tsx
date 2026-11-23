@@ -54,6 +54,7 @@ import {
   CreditCard,
   TrendingUp,
   Target,
+  Languages,
 } from 'lucide-react';
 import {
   GROCERY_CATALOG,
@@ -132,6 +133,7 @@ import {
   StockUpTargetMap,
   StoreAisleOrderMap,
 } from './utils/shopSmartFeatures';
+import { useLanguage } from './i18n/LanguageContext';
 
 // Helper to resolve backend API URL both on Web and inside standalone Capacitor Android APK
 const CLOUD_BACKEND_BASE = 'https://ais-pre-qowygau5tet223fm2t22im-244351681856.us-west2.run.app';
@@ -235,6 +237,8 @@ function buildFallbackItem(
 }
 
 export default function App() {
+  const { lang, toggleLang, t } = useLanguage();
+
   // Active ZIP Code & Optional Street Address State
   const [zipCode, setZipCode] = useState<string>(() => {
     return localStorage.getItem(STORAGE_KEY_ZIP) || '37919';
@@ -2474,7 +2478,9 @@ export default function App() {
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecCtor) {
       setVoiceFeedback(
-        'Voice recognition is not supported in this browser. Try Chrome, Edge, or Safari on mobile.'
+        lang === 'es'
+          ? 'El reconocimiento de voz no es compatible con este navegador. Prueba Chrome, Edge o Safari.'
+          : 'Voice recognition is not supported in this browser. Try Chrome, Edge, or Safari on mobile.'
       );
       window.setTimeout(() => setVoiceFeedback(null), 4000);
       return;
@@ -2482,24 +2488,36 @@ export default function App() {
 
     try {
       const recognition = new SpeechRecCtor();
-      recognition.lang = 'en-US';
+      recognition.lang = lang === 'es' ? 'es-US' : 'en-US';
       recognition.interimResults = false;
       recognition.maxAlternatives = 1;
       speechRecognitionRef.current = recognition;
       setIsVoiceListening(true);
-      setVoiceFeedback('Listening… say items like "2 gallons milk, 3 lb chicken breast, eggs"');
+      setVoiceFeedback(
+        lang === 'es'
+          ? 'Escuchando… di productos como "2 galones de leche, 3 libras de pollo y huevos"'
+          : 'Listening… say items like "2 gallons milk, 3 lb chicken breast, eggs"'
+      );
 
       recognition.onresult = (event: any) => {
         const transcript = String(event?.results?.[0]?.[0]?.transcript || '').trim();
         setIsVoiceListening(false);
         if (!transcript) {
-          setVoiceFeedback('Did not catch any items. Tap the mic and try again.');
+          setVoiceFeedback(
+            lang === 'es'
+              ? 'No se detectaron productos. Pulsa el micrófono e inténtalo de nuevo.'
+              : 'Did not catch any items. Tap the mic and try again.'
+          );
           return;
         }
         const parsedItems = parseVoiceGroceryTranscript(transcript);
         if (parsedItems.length === 0) {
           setNewItemName(transcript);
-          setVoiceFeedback(`Heard: "${transcript}" — review and tap Add.`);
+          setVoiceFeedback(
+            lang === 'es'
+              ? `Escuchado: "${transcript}" — revisa y pulsa Agregar.`
+              : `Heard: "${transcript}" — review and tap Add.`
+          );
           return;
         }
 
@@ -2557,14 +2575,20 @@ export default function App() {
         }
 
         setVoiceFeedback(
-          `Added ${parsedItems.length} ${parsedItems.length === 1 ? 'item' : 'items'} from voice: "${transcript}"`
+          lang === 'es'
+            ? `Se agregaron ${parsedItems.length} ${parsedItems.length === 1 ? 'producto' : 'productos'} por voz: "${transcript}"`
+            : `Added ${parsedItems.length} ${parsedItems.length === 1 ? 'item' : 'items'} from voice: "${transcript}"`
         );
         window.setTimeout(() => setVoiceFeedback(null), 5000);
       };
 
       recognition.onerror = () => {
         setIsVoiceListening(false);
-        setVoiceFeedback('Microphone access was blocked or timed out. Check browser mic permissions.');
+        setVoiceFeedback(
+          lang === 'es'
+            ? 'El acceso al micrófono fue bloqueado o expiró. Revisa los permisos del navegador.'
+            : 'Microphone access was blocked or timed out. Check browser mic permissions.'
+        );
         window.setTimeout(() => setVoiceFeedback(null), 4000);
       };
 
@@ -2575,7 +2599,11 @@ export default function App() {
       recognition.start();
     } catch {
       setIsVoiceListening(false);
-      setVoiceFeedback('Could not start voice input on this device.');
+      setVoiceFeedback(
+        lang === 'es'
+          ? 'No se pudo iniciar el dictado por voz en este dispositivo.'
+          : 'Could not start voice input on this device.'
+      );
     }
   };
 
@@ -4361,7 +4389,7 @@ export default function App() {
                   : ''
               }`}
             >
-              My List & Price Compare ({cart.length})
+              {t('navCompare')} ({cart.length})
             </button>
             <button
               type="button"
@@ -4372,7 +4400,7 @@ export default function App() {
                   : ''
               }`}
             >
-              Lists Manager
+              {t('navLists')}
             </button>
             <button
               type="button"
@@ -4383,7 +4411,7 @@ export default function App() {
                   : ''
               }`}
             >
-              Recipe & Receipt Scanner
+              {t('navRecipesReceipts')}
             </button>
             <button
               type="button"
@@ -4394,7 +4422,7 @@ export default function App() {
                   : ''
               }`}
             >
-              Aisle Catalog ({catalogItems.length})
+              {t('navCatalog')} ({catalogItems.length})
             </button>
             <button
               type="button"
@@ -4405,7 +4433,7 @@ export default function App() {
                   : ''
               }`}
             >
-              1K/2K/4K Cart Studio
+              {t('navStudio')}
             </button>
             <button
               type="button"
@@ -4416,7 +4444,7 @@ export default function App() {
                   : ''
               }`}
             >
-              Gemini Savings Chat
+              {t('navChat')}
             </button>
             <button
               type="button"
@@ -4427,17 +4455,28 @@ export default function App() {
                   : ''
               }`}
             >
-              Guide & Changelog
+              {t('navGuide')}
             </button>
           </nav>
 
-          {/* Zone 3: Primary Action Buttons (Dark Mode + Loyalty Cards + Install PWA + Cloud Sync + Barcode + Fetch Online + Scan Tag) */}
+          {/* Zone 3: Primary Action Buttons (Language + Dark Mode + Loyalty Cards + Install PWA + Cloud Sync + Barcode + Fetch Online + Scan Tag) */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
+              onClick={toggleLang}
+              aria-label={t('switchLanguage')}
+              title={t('switchLanguage')}
+              className="inline-flex items-center justify-center gap-1 min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 px-2 py-2 text-[11px] font-bold uppercase tracking-wide text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors shrink-0 cursor-pointer"
+            >
+              <Languages className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <span>{lang === 'es' ? 'ES' : 'EN'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setDarkMode((d) => !d)}
-              aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-              title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+              aria-label={darkMode ? t('switchToLight') : t('switchToDark')}
+              title={darkMode ? t('switchToLight') : t('switchToDark')}
               className="inline-flex items-center justify-center min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 px-2 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors shrink-0 cursor-pointer"
             >
               {darkMode ? (
@@ -4450,12 +4489,12 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowLoyaltyWallet(true)}
-              aria-label="Open Loyalty Card Barcode Wallet"
-              title="Loyalty Card Barcode Wallet (ValuCard, MVP, Kroger Plus)"
+              aria-label={t('loyaltyWalletTitle')}
+              title={t('loyaltyWalletTitle')}
               className="inline-flex items-center justify-center gap-1 min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 px-2 sm:px-2.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <CreditCard className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-700 dark:text-emerald-400" />
-              <span className="hidden 2xl:inline">Cards</span>
+              <span className="hidden 2xl:inline">{t('cards')}</span>
             </button>
 
             <PWAInstallButton />
@@ -4463,12 +4502,12 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowCloudSyncDrawer(true)}
-              aria-label="Cloud Sync, Household & Backup"
-              title="Cloud Sync, Household Live Cart & Full Backup/Restore"
+              aria-label={t('cloud')}
+              title={lang === 'es' ? 'Sincronización en la nube, hogar y respaldo' : 'Cloud Sync, Household Live Cart & Full Backup/Restore'}
               className="relative inline-flex items-center justify-center gap-1 min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 px-2 sm:px-2.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Cloud className={`w-4 h-4 sm:w-3.5 sm:h-3.5 ${activeHouseholdId || isCloudSignedIn ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-600 dark:text-slate-300'}`} />
-              <span className="hidden xl:inline">{activeHouseholdId ? 'Synced' : 'Cloud'}</span>
+              <span className="hidden xl:inline">{activeHouseholdId ? t('synced') : t('cloud')}</span>
               {(activeHouseholdId || isCloudSignedIn) && (
                 <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900" />
               )}
@@ -4477,12 +4516,12 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowBarcodeModal(true)}
-              aria-label="Scan product UPC barcode"
-              title="Scan product UPC barcode to match exact sizes & personal pricebook"
-              className="inline-flex items-center justify-center gap-1 min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 px-2 sm:px-2.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label={t('upc')}
+              title={lang === 'es' ? 'Escanear código de barras UPC' : 'Scan product UPC barcode to match exact sizes & personal pricebook'}
+              className="inline-flex items-center justify-center gap-1 min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 px-2 sm:px-2.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Barcode className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-700" />
-              <span className="hidden lg:inline">UPC</span>
+              <Barcode className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-700 dark:text-emerald-400" />
+              <span className="hidden lg:inline">{t('upc')}</span>
             </button>
 
             <button
@@ -4496,25 +4535,29 @@ export default function App() {
               }`}
               title={
                 dataMode === 'online'
-                  ? 'Search live online grocery sources & weekly ads for your cart items'
-                  : 'Sync cart with locally saved manual/scanned prices'
+                  ? lang === 'es'
+                    ? 'Buscar precios reales en línea y anuncios semanales'
+                    : 'Search live online grocery sources & weekly ads for your cart items'
+                  : lang === 'es'
+                    ? 'Sincronizar lista con precios guardados localmente'
+                    : 'Sync cart with locally saved manual/scanned prices'
               }
             >
               {isRefreshingPrices ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
-                  <span>{dataMode === 'online' ? 'Fetching...' : 'Syncing...'}</span>
+                  <span>{dataMode === 'online' ? t('fetching') : t('syncing')}</span>
                 </>
               ) : dataMode === 'online' ? (
                 <>
                   <Globe className="w-3.5 h-3.5 text-emerald-400" />
-                  <span className="hidden sm:inline">Fetch Online Prices</span>
-                  <span className="sm:hidden">Fetch</span>
+                  <span className="hidden sm:inline">{t('fetchOnlinePrices')}</span>
+                  <span className="sm:hidden">{t('fetch')}</span>
                 </>
               ) : (
                 <>
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Sync Local</span>
+                  <span>{t('syncLocal')}</span>
                 </>
               )}
             </button>
@@ -4523,19 +4566,19 @@ export default function App() {
               type="button"
               disabled={isScanningTagA}
               onClick={() => startLiveCameraScan({ mode: 'slot', slot: 'A' })}
-              aria-label="Scan grocery shelf tag"
+              aria-label={t('scanTag')}
               className="inline-flex items-center justify-center gap-1.5 min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 px-2.5 sm:px-3 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 active:scale-[0.98] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="Open live camera to scan a grocery shelf tag and normalize $/oz or $/fl oz"
+              title={lang === 'es' ? 'Abrir cámara para escanear etiqueta de precio' : 'Open live camera to scan a grocery shelf tag and normalize $/oz or $/fl oz'}
             >
               {isScanningTagA ? (
                 <>
                   <Loader2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 animate-spin" />
-                  <span className="hidden sm:inline">Scanning Tag...</span>
+                  <span className="hidden sm:inline">{t('scanningTag')}</span>
                 </>
               ) : (
                 <>
                   <Camera className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-                  <span className="hidden sm:inline">Scan Tag</span>
+                  <span className="hidden sm:inline">{t('scanTag')}</span>
                 </>
               )}
             </button>
@@ -4543,21 +4586,21 @@ export default function App() {
             <button
               type="button"
               onClick={() => openRecipeReceiptStudio('recipes', 'recipe')}
-              className="hidden 2xl:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="Scan a recipe into Recipe Manager and 1-click add ingredients to your list"
+              className="hidden 2xl:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title={t('scanRecipe')}
             >
-              <BookOpen className="w-3.5 h-3.5 text-emerald-700" />
-              <span>Scan Recipe</span>
+              <BookOpen className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+              <span>{t('scanRecipe')}</span>
             </button>
 
             <button
               type="button"
               onClick={() => openRecipeReceiptStudio('receipts', 'receipt')}
-              className="hidden 2xl:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="Scan a store receipt to track prices and update store comparison totals"
+              className="hidden 2xl:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title={t('scanReceipt')}
             >
-              <Receipt className="w-3.5 h-3.5 text-emerald-700" />
-              <span>Scan Receipt</span>
+              <Receipt className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+              <span>{t('scanReceipt')}</span>
             </button>
           </div>
         </div>
@@ -5392,7 +5435,7 @@ export default function App() {
                 }`}
               >
                 <Store className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-700 shrink-0" />
-                <span className="truncate">1-Store</span>
+                <span className="truncate">{lang === 'es' ? '1 Tienda' : '1-Store'}</span>
                 <span className="font-mono text-emerald-700 hidden sm:inline">
                   ${pricingAnalysis.cheapestSingleStore.grandTotal.toFixed(2)}
                 </span>
@@ -5411,7 +5454,7 @@ export default function App() {
                 }`}
               >
                 <Split className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-700 shrink-0" />
-                <span className="truncate">Split</span>
+                <span className="truncate">{lang === 'es' ? 'Dividir' : 'Split'}</span>
                 <span className="font-mono text-emerald-700 hidden sm:inline">
                   ${pricingAnalysis.splitGrandTotal.toFixed(2)}
                 </span>
@@ -5430,7 +5473,7 @@ export default function App() {
                 }`}
               >
                 <ShoppingBasket className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                <span className="truncate">Shop Mode</span>
+                <span className="truncate">{t('shopMode')}</span>
               </button>
             </div>
 
@@ -5657,24 +5700,28 @@ export default function App() {
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                 <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wide shrink-0 mr-1">
-                  Sections:
+                  {t('sections')}:
                 </span>
                 {(
                   [
-                    { key: 'budget', label: 'Budget' },
-                    { key: 'scoreboard', label: 'Stores' },
+                    { key: 'budget', label: t('budget') },
+                    { key: 'scoreboard', label: t('stores') },
                     {
                       key: 'insights',
                       label:
                         stockUpHits.length > 0
-                          ? `Insights (${stockUpHits.length} Deals)`
-                          : 'Insights',
+                          ? lang === 'es'
+                            ? `Análisis (${stockUpHits.length} Ofertas)`
+                            : `Insights (${stockUpHits.length} Deals)`
+                          : lang === 'es'
+                            ? 'Análisis'
+                            : 'Insights',
                     },
-                    { key: 'distance_map', label: 'Map' },
-                    { key: 'list_builder', label: '+ Add Items' },
-                    { key: 'grocery_list', label: `List (${activeTripCart.length})` },
-                    { key: 'strategy_receipt', label: 'Receipt' },
-                    { key: 'store_directory', label: 'Addresses' },
+                    { key: 'distance_map', label: lang === 'es' ? 'Mapa' : 'Map' },
+                    { key: 'list_builder', label: lang === 'es' ? '+ Agregar' : '+ Add Items' },
+                    { key: 'grocery_list', label: `${t('bottomList')} (${activeTripCart.length})` },
+                    { key: 'strategy_receipt', label: lang === 'es' ? 'Resumen' : 'Receipt' },
+                    { key: 'store_directory', label: lang === 'es' ? 'Direcciones' : 'Addresses' },
                   ] as Array<{ key: CollapsibleSectionKey; label: string }>
                 ).map((tab) => {
                   const active = openSections[tab.key];
@@ -5700,26 +5747,26 @@ export default function App() {
                   type="button"
                   onClick={() => setShowLoyaltyWallet(true)}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors cursor-pointer whitespace-nowrap"
-                  title="Open Loyalty Card Barcode Wallet"
+                  title={t('loyaltyWalletTitle')}
                 >
                   <CreditCard className="w-3 h-3" />
-                  <span>Wallet{loyaltyCards.length > 0 ? ` (${loyaltyCards.length})` : ''}</span>
+                  <span>{t('wallet')}{loyaltyCards.length > 0 ? ` (${loyaltyCards.length})` : ''}</span>
                 </button>
                 <button
                   type="button"
                   onClick={setCompactSectionsView}
                   className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
-                  title="Collapse summary panels to focus directly on your grocery list"
+                  title={lang === 'es' ? 'Contraer paneles para ver tu lista directamente' : 'Collapse summary panels to focus directly on your grocery list'}
                 >
-                  Compact
+                  {t('compact')}
                 </button>
                 <button
                   type="button"
                   onClick={setExpandAllSections}
                   className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
-                  title="Expand all sections"
+                  title={t('allOpen')}
                 >
-                  Expand All
+                  {t('allOpen')}
                 </button>
               </div>
             </div>
@@ -5731,14 +5778,16 @@ export default function App() {
                   <Target className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
                   <div className="text-xs text-emerald-950 dark:text-emerald-100">
                     <span className="font-bold">
-                      {stockUpHits.length} Stock-Up{' '}
-                      {stockUpHits.length === 1 ? 'Deal Hit' : 'Deals Hit'}:
+                      {lang === 'es'
+                        ? `${stockUpHits.length} ${stockUpHits.length === 1 ? 'Oferta Objetivo' : 'Ofertas Objetivo'}:`
+                        : `${stockUpHits.length} Stock-Up ${stockUpHits.length === 1 ? 'Deal Hit' : 'Deals Hit'}:`}
                     </span>{' '}
                     {stockUpHits
                       .slice(0, 3)
-                      .map(
-                        (h) =>
-                          `${h.itemName} $${h.currentBestPrice.toFixed(2)} at ${h.storeName} (target ≤ $${h.targetPrice.toFixed(2)})`
+                      .map((h) =>
+                        lang === 'es'
+                          ? `${h.itemName} $${h.currentBestPrice.toFixed(2)} en ${h.storeName} (meta ≤ $${h.targetPrice.toFixed(2)})`
+                          : `${h.itemName} $${h.currentBestPrice.toFixed(2)} at ${h.storeName} (target ≤ $${h.targetPrice.toFixed(2)})`
                       )
                       .join(' · ')}
                   </div>
@@ -5748,19 +5797,25 @@ export default function App() {
                   onClick={() => setOpenSections((prev) => ({ ...prev, insights: true }))}
                   className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:underline shrink-0 cursor-pointer"
                 >
-                  Manage Targets
+                  {lang === 'es' ? 'Ver Metas' : 'Manage Targets'}
                 </button>
               </div>
             )}
 
             {/* Personal Spending, Inflation & Stock-Up Insights (Collapsible) */}
             <CollapsibleSection
-              title="Spending, Inflation & Stock-Up Insights"
-              subtitle="Monthly spend vs. budget, staple price creep, target price alerts & completed checkout history"
+              title={t('secSpendingInsights')}
+              subtitle={
+                lang === 'es'
+                  ? 'Gasto mensual vs. presupuesto, inflación de básicos, alertas objetivo e historial de viajes'
+                  : 'Monthly spend vs. budget, staple price creep, target price alerts & completed checkout history'
+              }
               icon={<TrendingUp className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />}
               summary={
                 <span className="font-mono">
-                  {completedTrips.length} trips · {stockUpHits.length} stock-up hits
+                  {lang === 'es'
+                    ? `${completedTrips.length} viajes · ${stockUpHits.length} ofertas`
+                    : `${completedTrips.length} trips · ${stockUpHits.length} stock-up hits`}
                 </span>
               }
               isOpen={openSections.insights}
@@ -5782,7 +5837,7 @@ export default function App() {
 
             {/* Maximum Trip Budget Guardrail & Over-Budget Alert Banner (Collapsible) */}
             <CollapsibleSection
-              title="Trip Budget Guardrail"
+              title={lang === 'es' ? 'Límite de Presupuesto del Viaje' : 'Trip Budget Guardrail'}
               icon={
                 <DollarSign
                   className={`w-4 h-4 ${
@@ -5796,15 +5851,15 @@ export default function App() {
                 maxBudget !== null && maxBudget > 0 ? (
                   activeStrategyTotal > maxBudget ? (
                     <span className="text-red-700 font-semibold font-mono">
-                      Over by ${(activeStrategyTotal - maxBudget).toFixed(2)} (${activeStrategyTotal.toFixed(2)} / ${maxBudget.toFixed(0)})
+                      {lang === 'es' ? 'Excedido por' : 'Over by'} ${(activeStrategyTotal - maxBudget).toFixed(2)} (${activeStrategyTotal.toFixed(2)} / ${maxBudget.toFixed(0)})
                     </span>
                   ) : (
                     <span className="text-emerald-700 font-mono">
-                      ${activeStrategyTotal.toFixed(2)} / ${maxBudget.toFixed(0)} cap · ${(maxBudget - activeStrategyTotal).toFixed(2)} left
+                      ${activeStrategyTotal.toFixed(2)} / ${maxBudget.toFixed(0)} · ${(maxBudget - activeStrategyTotal).toFixed(2)} {lang === 'es' ? 'disp.' : 'left'}
                     </span>
                   )
                 ) : (
-                  'Tap to set a max budget cap'
+                  lang === 'es' ? 'Pulsa para fijar un límite' : 'Tap to set a max budget cap'
                 )
               }
               accent={
@@ -5851,11 +5906,11 @@ export default function App() {
 
             {/* Top Selected Stores Scoreboard Strip (Collapsible) */}
             <CollapsibleSection
-              title={`Store Totals Comparison (${pricingAnalysis.singleStoreTotals.length} Stores)`}
+              title={`${t('secStoreTotals')} (${pricingAnalysis.singleStoreTotals.length} ${t('stores')})`}
               icon={<Store className="w-4 h-4 text-emerald-700" />}
               summary={
                 <span className="font-mono">
-                  Best 1-Store: <strong className="text-emerald-700">{pricingAnalysis.cheapestSingleStore.meta.shortName} ${pricingAnalysis.cheapestSingleStore.grandTotal.toFixed(2)}</strong> · Split: ${pricingAnalysis.splitGrandTotal.toFixed(2)}
+                  {lang === 'es' ? 'Mejor 1 Tienda:' : 'Best 1-Store:'} <strong className="text-emerald-700">{pricingAnalysis.cheapestSingleStore.meta.shortName} ${pricingAnalysis.cheapestSingleStore.grandTotal.toFixed(2)}</strong> · {lang === 'es' ? 'Dividido:' : 'Split:'} ${pricingAnalysis.splitGrandTotal.toFixed(2)}
                 </span>
               }
               isOpen={openSections.scoreboard}
@@ -6167,17 +6222,21 @@ export default function App() {
                           ? 'bg-red-600 text-white border-red-600'
                           : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
                       }`}
-                      title="Speak grocery items aloud (e.g. '2 gallons whole milk, 3 lb chicken breast, eggs')"
+                      title={
+                        lang === 'es'
+                          ? 'Dicta productos en voz alta (ej. "2 galones de leche, 3 libras de pollo, huevos")'
+                          : "Speak grocery items aloud (e.g. '2 gallons whole milk, 3 lb chicken breast, eggs')"
+                      }
                     >
                       {isVoiceListening ? (
                         <>
                           <MicOff className="w-3.5 h-3.5" />
-                          <span>Stop Listening</span>
+                          <span>{t('listening')}</span>
                         </>
                       ) : (
                         <>
                           <Mic className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                          <span>Voice Add</span>
+                          <span>{t('voiceAdd')}</span>
                         </>
                       )}
                     </button>
@@ -6192,7 +6251,15 @@ export default function App() {
                       }`}
                     >
                       <FileText className="w-3.5 h-3.5" />
-                      <span>{showBulkPastePanel ? 'Hide Bulk List Editor' : 'Paste List'}</span>
+                      <span>
+                        {showBulkPastePanel
+                          ? lang === 'es'
+                            ? 'Ocultar Editor Masivo'
+                            : 'Hide Bulk List Editor'
+                          : lang === 'es'
+                            ? 'Pegar Lista'
+                            : 'Paste List'}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -6205,7 +6272,7 @@ export default function App() {
                       onClick={() => setVoiceFeedback(null)}
                       className="text-emerald-700 dark:text-emerald-400 hover:underline text-[11px] cursor-pointer shrink-0"
                     >
-                      Dismiss
+                      {t('close')}
                     </button>
                   </div>
                 )}
@@ -6964,15 +7031,19 @@ export default function App() {
 
               {/* High-Density Editable Item Comparison Table (Collapsible) */}
               <CollapsibleSection
-                title={`Your Editable Grocery List (${activeTripCart.length} needed${
-                  snoozedCartEntries.length > 0 ? ` · ${snoozedCartEntries.length} at home` : ''
-                } · ${activeTripCart.reduce((s, e) => s + e.qty, 0)} units)`}
+                title={`${t('secShoppingTable')} (${activeTripCart.length} ${lang === 'es' ? 'pendientes' : 'needed'}${
+                  snoozedCartEntries.length > 0
+                    ? lang === 'es'
+                      ? ` · ${snoozedCartEntries.length} en casa`
+                      : ` · ${snoozedCartEntries.length} at home`
+                    : ''
+                } · ${activeTripCart.reduce((s, e) => s + e.qty, 0)} ${lang === 'es' ? 'uds' : 'units'})`}
                 icon={<ShoppingCart className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />}
                 summary={
                   <span className="font-mono">
                     {strategyMode === 'best_overall'
-                      ? `1-Store: $${pricingAnalysis.cheapestSingleStore.grandTotal.toFixed(2)}`
-                      : `Split: $${pricingAnalysis.splitGrandTotal.toFixed(2)}`}
+                      ? `${lang === 'es' ? '1 Tienda' : '1-Store'}: $${pricingAnalysis.cheapestSingleStore.grandTotal.toFixed(2)}`
+                      : `${lang === 'es' ? 'Dividido' : 'Split'}: $${pricingAnalysis.splitGrandTotal.toFixed(2)}`}
                   </span>
                 }
                 isOpen={openSections.grocery_list}
@@ -6986,8 +7057,7 @@ export default function App() {
                       <span className="font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5">
                         <Home className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
                         <span>
-                          Already Have at Home ({snoozedCartEntries.length} snoozed from today&apos;s
-                          total)
+                          {t('alreadyHaveAtHome')} ({snoozedCartEntries.length})
                         </span>
                       </span>
                       <button
@@ -6995,7 +7065,7 @@ export default function App() {
                         onClick={() => setHaveAtHomeIds([])}
                         className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                       >
-                        Restore All
+                        {t('restoreAll')}
                       </button>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
@@ -7005,11 +7075,11 @@ export default function App() {
                           type="button"
                           onClick={() => toggleHaveAtHome(entry.item.id)}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:border-emerald-400 cursor-pointer"
-                          title="Tap to add back to today's shopping trip"
+                          title={lang === 'es' ? 'Pulsa para devolver a la compra de hoy' : "Tap to add back to today's shopping trip"}
                         >
                           <span className="line-through text-slate-400">{entry.item.name}</span>
                           <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
-                            + Need
+                            + {t('restore')}
                           </span>
                         </button>
                       ))}
@@ -9768,7 +9838,7 @@ export default function App() {
                   {/* Alignment Reticle for Shelf Tag */}
                   <div className="pointer-events-none absolute inset-4 sm:inset-6 border-2 border-dashed border-emerald-400/90 rounded-xl flex items-end justify-center pb-3">
                     <span className="px-3 py-1 text-[11px] font-semibold bg-black/75 text-emerald-300 rounded-lg">
-                      Center shelf price & package weight inside box
+                      {t('centerShelfReticle')}
                     </span>
                   </div>
                 </div>
@@ -9784,7 +9854,7 @@ export default function App() {
                   className="w-full min-h-[52px] inline-flex items-center justify-center gap-2 py-3 px-4 text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] rounded-xl transition-all cursor-pointer"
                 >
                   <Camera className="w-5 h-5" />
-                  <span>Capture Shelf Tag Now</span>
+                  <span>{t('captureShelfTagNow')}</span>
                 </button>
               )}
 
@@ -9808,7 +9878,7 @@ export default function App() {
                     className="sr-only"
                   />
                   <Camera className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>Take / Pick Photo</span>
+                  <span>{t('takePickPhoto')}</span>
                 </label>
 
                 <button
@@ -9827,7 +9897,7 @@ export default function App() {
                   className="min-h-[46px] inline-flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-semibold text-slate-300 bg-slate-800/70 hover:bg-slate-800 border border-slate-700 rounded-xl transition-colors cursor-pointer"
                 >
                   <Scale className="w-4 h-4 text-slate-400 shrink-0" />
-                  <span>Enter Manually</span>
+                  <span>{t('enterManually')}</span>
                 </button>
               </div>
             </div>
@@ -9849,12 +9919,12 @@ export default function App() {
           }}
           className={`flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-semibold transition-colors active:scale-[0.97] ${
             activeSection === 'comparator' && !activeCameraTarget
-              ? 'text-emerald-800 bg-emerald-50'
-              : 'text-slate-600'
+              ? 'text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60'
+              : 'text-slate-600 dark:text-slate-400'
           }`}
         >
           <ClipboardList className="w-[18px] h-[18px] mb-0.5" />
-          <span className="truncate">List ({cart.length})</span>
+          <span className="truncate">{t('bottomList')} ({cart.length})</span>
         </button>
 
         <button
@@ -9866,12 +9936,12 @@ export default function App() {
           }}
           className={`flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-semibold transition-colors active:scale-[0.97] ${
             activeSection === 'shopping_lists'
-              ? 'text-emerald-800 bg-emerald-50'
-              : 'text-slate-600'
+              ? 'text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60'
+              : 'text-slate-600 dark:text-slate-400'
           }`}
         >
           <CheckSquare className="w-[18px] h-[18px] mb-0.5" />
-          <span className="truncate">Lists</span>
+          <span className="truncate">{t('bottomLists')}</span>
         </button>
 
         <button
@@ -9886,7 +9956,7 @@ export default function App() {
           }`}
         >
           <Camera className="w-[18px] h-[18px] mb-0.5" />
-          <span className="truncate">Scan Tag</span>
+          <span className="truncate">{t('bottomScanTag')}</span>
         </button>
 
         <button
@@ -9898,12 +9968,12 @@ export default function App() {
           }}
           className={`flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-semibold transition-colors active:scale-[0.97] ${
             activeSection === 'recipes_receipts'
-              ? 'text-emerald-800 bg-emerald-50'
-              : 'text-slate-600'
+              ? 'text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60'
+              : 'text-slate-600 dark:text-slate-400'
           }`}
         >
           <Receipt className="w-[18px] h-[18px] mb-0.5" />
-          <span className="truncate">Receipts</span>
+          <span className="truncate">{t('bottomReceipts')}</span>
         </button>
 
         <button
@@ -9915,12 +9985,12 @@ export default function App() {
           }}
           className={`flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-semibold transition-colors active:scale-[0.97] ${
             activeSection === 'catalog'
-              ? 'text-emerald-800 bg-emerald-50'
-              : 'text-slate-600'
+              ? 'text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60'
+              : 'text-slate-600 dark:text-slate-400'
           }`}
         >
           <ShoppingBag className="w-[18px] h-[18px] mb-0.5" />
-          <span className="truncate">Catalog</span>
+          <span className="truncate">{t('bottomCatalog')}</span>
         </button>
 
         <button
@@ -9932,12 +10002,12 @@ export default function App() {
           }}
           className={`flex flex-col items-center justify-center min-h-[48px] py-1 rounded-lg text-[10px] font-semibold transition-colors active:scale-[0.97] ${
             activeSection === 'guide_changelog'
-              ? 'text-emerald-800 bg-emerald-50'
-              : 'text-slate-600'
+              ? 'text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60'
+              : 'text-slate-600 dark:text-slate-400'
           }`}
         >
           <BookOpen className="w-[18px] h-[18px] mb-0.5" />
-          <span className="truncate">Guide</span>
+          <span className="truncate">{t('bottomGuide')}</span>
         </button>
       </nav>
     </div>

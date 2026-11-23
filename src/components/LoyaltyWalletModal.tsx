@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { CreditCard, Plus, Trash2, X, ScanBarcode, ArrowLeft } from 'lucide-react';
 import { encodeCode128Bars, LoyaltyCardEntry } from '../utils/shopSmartFeatures';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface LoyaltyWalletModalProps {
   isOpen: boolean;
@@ -26,6 +27,7 @@ export default function LoyaltyWalletModal({
   cards,
   onSaveCards,
 }: LoyaltyWalletModalProps) {
+  const { lang, t } = useLanguage();
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [showAddForm, setShowAddForm] = useState<boolean>(false);
   const [storeName, setStoreName] = useState<string>('Food City');
@@ -60,11 +62,15 @@ export default function LoyaltyWalletModal({
     const cleanNum = cardNumber.replace(/[^a-zA-Z0-9-]/g, '').trim().slice(0, 32);
     const cleanStore = storeName.trim().slice(0, 48);
     if (!cleanStore) {
-      setErrorMsg('Enter a store name.');
+      setErrorMsg(lang === 'es' ? 'Ingresa el nombre de la tienda.' : 'Enter a store name.');
       return;
     }
     if (cleanNum.length < 4) {
-      setErrorMsg('Enter at least 4 characters from your loyalty card or phone number.');
+      setErrorMsg(
+        lang === 'es'
+          ? 'Ingresa al menos 4 caracteres de tu tarjeta o número de teléfono.'
+          : 'Enter at least 4 characters from your loyalty card or phone number.'
+      );
       return;
     }
     const nextCard: LoyaltyCardEntry = {
@@ -113,7 +119,7 @@ export default function LoyaltyWalletModal({
                 type="button"
                 onClick={() => setSelectedCardId(null)}
                 className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-                aria-label="Back to cards"
+                aria-label={lang === 'es' ? 'Volver a tarjetas' : 'Back to cards'}
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
@@ -127,12 +133,12 @@ export default function LoyaltyWalletModal({
                 id="loyalty-wallet-title"
                 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate"
               >
-                {selectedCard ? `${selectedCard.storeName} · ${selectedCard.programName}` : 'Loyalty Card Wallet'}
+                {selectedCard
+                  ? `${selectedCard.storeName} · ${selectedCard.programName}`
+                  : t('loyaltyWalletTitle')}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {selectedCard
-                  ? 'Hold barcode up to the checkout scanner'
-                  : 'Stored locally on your device for instant checkout scanning'}
+                {selectedCard ? t('scanAtCheckout') : t('loyaltyWalletSub')}
               </p>
             </div>
           </div>
@@ -140,7 +146,7 @@ export default function LoyaltyWalletModal({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close Loyalty Wallet"
+            aria-label={t('close')}
             className="w-9 h-9 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
@@ -163,7 +169,7 @@ export default function LoyaltyWalletModal({
                     viewBox={`0 0 ${barcodeSvg.totalWidth} 76`}
                     className="w-full h-28 sm:h-32 mx-auto"
                     role="img"
-                    aria-label={`Scannable barcode for ${selectedCard.storeName} card ${selectedCard.cardNumber}`}
+                    aria-label={`Code-128 ${selectedCard.storeName} ${selectedCard.cardNumber}`}
                     preserveAspectRatio="none"
                   >
                     <rect x="0" y="0" width={barcodeSvg.totalWidth} height="76" fill="#FFFFFF" />
@@ -172,12 +178,15 @@ export default function LoyaltyWalletModal({
                     ))}
                   </svg>
                 ) : (
-                  <div className="py-6 text-xs text-slate-500">Unable to generate barcode</div>
+                  <div className="py-6 text-xs text-slate-500">
+                    {lang === 'es' ? 'No se pudo generar el código' : 'Unable to generate barcode'}
+                  </div>
                 )}
 
                 <div className="font-mono text-lg sm:text-xl font-bold tracking-[0.18em] text-slate-950 select-all">
                   {selectedCard.cardNumber}
                 </div>
+                <p className="text-[11px] text-slate-500">{t('brightnessTip')}</p>
               </div>
 
               <div className="flex items-center justify-between gap-2">
@@ -186,7 +195,7 @@ export default function LoyaltyWalletModal({
                   onClick={() => setSelectedCardId(null)}
                   className="px-4 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
-                  All Cards
+                  {lang === 'es' ? 'Todas las Tarjetas' : 'All Cards'}
                 </button>
                 <button
                   type="button"
@@ -194,7 +203,7 @@ export default function LoyaltyWalletModal({
                   className="inline-flex items-center gap-1.5 px-3 min-h-[42px] rounded-xl text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>Remove Card</span>
+                  <span>{lang === 'es' ? 'Eliminar Tarjeta' : 'Remove Card'}</span>
                 </button>
               </div>
             </div>
@@ -203,7 +212,14 @@ export default function LoyaltyWalletModal({
               {!showAddForm && (
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs text-slate-500 dark:text-slate-400">
-                    {cards.length} saved {cards.length === 1 ? 'card' : 'cards'}
+                    {cards.length}{' '}
+                    {lang === 'es'
+                      ? cards.length === 1
+                        ? 'tarjeta guardada'
+                        : 'tarjetas guardadas'
+                      : cards.length === 1
+                      ? 'saved card'
+                      : 'saved cards'}
                   </span>
                   <button
                     type="button"
@@ -211,7 +227,7 @@ export default function LoyaltyWalletModal({
                     className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-xl bg-slate-900 dark:bg-emerald-700 text-white text-xs font-semibold hover:bg-slate-800 dark:hover:bg-emerald-600 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Add Loyalty Card</span>
+                    <span>{t('addLoyaltyCard')}</span>
                   </button>
                 </div>
               )}
@@ -223,14 +239,14 @@ export default function LoyaltyWalletModal({
                 >
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                      Add Store Rewards Card
+                      {t('addLoyaltyCard')}
                     </span>
                     <button
                       type="button"
                       onClick={() => setShowAddForm(false)}
                       className="text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
                     >
-                      Cancel
+                      {t('cancel')}
                     </button>
                   </div>
 
@@ -255,25 +271,25 @@ export default function LoyaltyWalletModal({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        Store Name
+                        {t('storeNameLabel')}
                       </label>
                       <input
                         type="text"
                         value={storeName}
                         onChange={(e) => setStoreName(e.target.value)}
-                        placeholder="e.g. Food City"
+                        placeholder="Food City"
                         className="w-full px-3 py-2 text-base sm:text-xs bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
                       />
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        Program Name
+                        {t('programNameLabel')}
                       </label>
                       <input
                         type="text"
                         value={programName}
                         onChange={(e) => setProgramName(e.target.value)}
-                        placeholder="e.g. ValuCard / MVP"
+                        placeholder="ValuCard / MVP"
                         className="w-full px-3 py-2 text-base sm:text-xs bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
                       />
                     </div>
@@ -281,14 +297,14 @@ export default function LoyaltyWalletModal({
 
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                      Card Barcode Number (or Alt ID / Phone)
+                      {t('cardNumberLabel')}
                     </label>
                     <input
                       type="text"
                       inputMode="numeric"
                       value={cardNumber}
                       onChange={(e) => setCardNumber(e.target.value)}
-                      placeholder="e.g. 400012345678"
+                      placeholder="400012345678"
                       className="w-full px-3 py-2 text-base sm:text-xs font-mono bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
                     />
                   </div>
@@ -301,7 +317,7 @@ export default function LoyaltyWalletModal({
                     type="submit"
                     className="w-full min-h-[44px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-colors cursor-pointer"
                   >
-                    Save Loyalty Barcode
+                    {t('saveCard')}
                   </button>
                 </form>
               )}
@@ -310,10 +326,10 @@ export default function LoyaltyWalletModal({
                 <div className="py-8 px-4 text-center border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl space-y-2">
                   <ScanBarcode className="w-9 h-9 text-slate-400 mx-auto" />
                   <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                    No loyalty cards saved yet
+                    {lang === 'es' ? 'Sin tarjetas guardadas' : 'No loyalty cards saved yet'}
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs mx-auto">
-                    Add your Food City ValuCard, Food Lion MVP, or Kroger Plus number to scan straight from Shop Mode at checkout.
+                    {t('noCardsYet')}
                   </p>
                 </div>
               ) : (
@@ -341,9 +357,7 @@ export default function LoyaltyWalletModal({
                           <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                             <span>{card.programName}</span>
                             <span aria-hidden="true">·</span>
-                            <span className="font-mono">
-                              •••• {card.cardNumber.slice(-4)}
-                            </span>
+                            <span className="font-mono">•••• {card.cardNumber.slice(-4)}</span>
                           </div>
                         </div>
                       </button>
@@ -354,7 +368,7 @@ export default function LoyaltyWalletModal({
                         className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer shrink-0"
                       >
                         <ScanBarcode className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                        <span>Scan</span>
+                        <span>{lang === 'es' ? 'Ver' : 'Scan'}</span>
                       </button>
                     </div>
                   ))}

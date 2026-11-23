@@ -15,6 +15,7 @@ import {
   StockUpHit,
   StockUpTargetMap,
 } from '../utils/shopSmartFeatures';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface SpendingInsightsViewProps {
   completedTrips: CompletedTripRecord[];
@@ -43,6 +44,8 @@ export default function SpendingInsightsView({
   onSetStockUpTarget,
   onDeleteTrip,
 }: SpendingInsightsViewProps) {
+  const { lang, t } = useLanguage();
+  const isEs = lang === 'es';
   const [selectedTargetItemId, setSelectedTargetItemId] = useState<string>(
     cartItems[0]?.item.id || ''
   );
@@ -84,46 +87,68 @@ export default function SpendingInsightsView({
       {/* 4-Column KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
-          <div className="text-xs text-slate-500 dark:text-slate-400">30-Day Spend</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">{t('spend30d')}</div>
           <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
             ${insights.totalSpend30d.toFixed(2)}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            {insights.tripCount} logged {insights.tripCount === 1 ? 'trip' : 'trips'}
+            {insights.tripCount}{' '}
+            {isEs
+              ? insights.tripCount === 1
+                ? 'viaje registrado'
+                : 'viajes registrados'
+              : insights.tripCount === 1
+              ? 'logged trip'
+              : 'logged trips'}
           </div>
         </div>
 
         <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
-          <div className="text-xs text-slate-500 dark:text-slate-400">Avg. Trip Cost</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">{t('avgTrip')}</div>
           <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
             ${insights.avgTripSpend.toFixed(2)}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            {maxBudget !== null ? `Budget cap $${maxBudget.toFixed(0)}` : 'No trip cap set'}
+            {maxBudget !== null
+              ? isEs
+                ? `Límite $${maxBudget.toFixed(0)}`
+                : `Budget cap $${maxBudget.toFixed(0)}`
+              : isEs
+              ? 'Sin límite definido'
+              : 'No trip cap set'}
           </div>
         </div>
 
         <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60">
-          <div className="text-xs text-emerald-800 dark:text-emerald-300">Tracked Savings</div>
+          <div className="text-xs text-emerald-800 dark:text-emerald-300">{t('trackedSavings')}</div>
           <div className="text-xl font-bold font-mono tabular-nums text-emerald-900 dark:text-emerald-200 mt-0.5">
             ${insights.totalTrackedSavings.toFixed(2)}
           </div>
           <div className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-0.5">
             {insights.avgAccuracyVariance !== null
-              ? `Avg checkout ${insights.avgAccuracyVariance <= 0 ? '-' : '+'}$${Math.abs(
-                  insights.avgAccuracyVariance
-                ).toFixed(2)} vs est.`
+              ? `${isEs ? 'Caja prom.' : 'Avg checkout'} ${
+                  insights.avgAccuracyVariance <= 0 ? '-' : '+'
+                }$${Math.abs(insights.avgAccuracyVariance).toFixed(2)} vs est.`
+              : isEs
+              ? 'De viajes completados'
               : 'From completed trips'}
           </div>
         </div>
 
         <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
-          <div className="text-xs text-slate-500 dark:text-slate-400">Stock-Up Deals</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">{t('stockUpDeals')}</div>
           <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-            {stockUpHits.length} active
+            {stockUpHits.length} {isEs ? 'activas' : 'active'}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            {targetEntries.length} price {targetEntries.length === 1 ? 'target' : 'targets'} watching
+            {targetEntries.length}{' '}
+            {isEs
+              ? targetEntries.length === 1
+                ? 'meta vigilada'
+                : 'metas vigiladas'
+              : targetEntries.length === 1
+              ? 'price target watching'
+              : 'price targets watching'}
           </div>
         </div>
       </div>
@@ -134,22 +159,24 @@ export default function SpendingInsightsView({
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Monthly Grocery Spend
+                {t('monthlySpendChart')}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Combined from Completed Shop Mode trips &amp; scanned receipts
+                {isEs
+                  ? 'Combinado de viajes en Modo Tienda y recibos escaneados'
+                  : 'Combined from Completed Shop Mode trips & scanned receipts'}
               </p>
             </div>
             {maxBudget !== null && (
               <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                Cap ${maxBudget.toFixed(0)}/trip
+                {isEs ? `Límite $${maxBudget.toFixed(0)}/viaje` : `Cap $${maxBudget.toFixed(0)}/trip`}
               </span>
             )}
           </div>
 
           {insights.monthlySeries.length === 0 ? (
             <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
-              Complete a trip in Shop Mode or scan a receipt to start charting monthly spend.
+              {t('noTripsYet')}
             </div>
           ) : (
             <div className="h-44 flex items-end justify-around gap-3 pt-4 pb-1 px-2">
@@ -164,7 +191,7 @@ export default function SpendingInsightsView({
                       <div
                         className="w-full rounded-t-lg bg-emerald-600 dark:bg-emerald-500 transition-all"
                         style={{ height: `${pct}%` }}
-                        title={`${pt.label}: $${pt.spend.toFixed(2)} across ${pt.tripCount} trips`}
+                        title={`${pt.label}: $${pt.spend.toFixed(2)} (${pt.tripCount})`}
                       />
                     </div>
                     <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
@@ -182,10 +209,10 @@ export default function SpendingInsightsView({
           <div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
               <Target className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-              <span>Stock-Up Target Price Alerts</span>
+              <span>{t('stockUpTargetsTitle')}</span>
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Set a buy-now price on staples to flag instant Stock-Up Deals across stores
+              {t('stockUpTargetsSub')}
             </p>
           </div>
 
@@ -194,7 +221,7 @@ export default function SpendingInsightsView({
               <select
                 value={selectedTargetItemId || cartItems[0]?.item.id || ''}
                 onChange={(e) => setSelectedTargetItemId(e.target.value)}
-                aria-label="Choose item for stock-up target"
+                aria-label={t('stockUpTargetsTitle')}
                 className="flex-1 min-w-[140px] px-2.5 py-2 text-base sm:text-xs bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
               >
                 {cartItems.map((entry) => (
@@ -212,7 +239,7 @@ export default function SpendingInsightsView({
                   value={targetPriceDraft}
                   onChange={(e) => setTargetPriceDraft(e.target.value)}
                   placeholder="2.49"
-                  aria-label="Target stock-up price"
+                  aria-label={t('targetPlaceholder')}
                   className="w-full pl-6 pr-2 py-2 text-base sm:text-xs font-mono bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
                 />
               </div>
@@ -221,14 +248,16 @@ export default function SpendingInsightsView({
                 className="inline-flex items-center gap-1 px-3 py-2 min-h-[38px] rounded-lg bg-slate-900 dark:bg-emerald-700 text-white text-xs font-semibold hover:bg-slate-800 dark:hover:bg-emerald-600 cursor-pointer shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Set Target</span>
+                <span>{t('setTargetPrice')}</span>
               </button>
             </form>
           )}
 
           {targetEntries.length === 0 ? (
             <div className="py-5 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
-              No stock-up price targets set yet. Pick an item above (e.g. Chicken Breast ≤ $2.49).
+              {isEs
+                ? 'Aún no hay precios objetivo. Elige un producto arriba (ej. Pechuga de Pollo ≤ $2.49).'
+                : 'No stock-up price targets set yet. Pick an item above (e.g. Chicken Breast ≤ $2.49).'}
             </div>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-44 overflow-y-auto">
@@ -239,13 +268,16 @@ export default function SpendingInsightsView({
                       {entry.item?.name || entry.itemId}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                      <span className="font-mono">Target ≤ ${entry.targetPrice.toFixed(2)}</span>
+                      <span className="font-mono">
+                        {isEs ? 'Meta' : 'Target'} ≤ ${entry.targetPrice.toFixed(2)}
+                      </span>
                       {entry.hit && (
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="font-semibold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-0.5">
                             <CheckCircle2 className="w-3 h-3" />
-                            Hit at {entry.hit.storeName} (${entry.hit.currentBestPrice.toFixed(2)})
+                            {isEs ? 'En' : 'Hit at'} {entry.hit.storeName} ($
+                            {entry.hit.currentBestPrice.toFixed(2)})
                           </span>
                         </>
                       )}
@@ -254,7 +286,7 @@ export default function SpendingInsightsView({
                   <button
                     type="button"
                     onClick={() => onSetStockUpTarget(entry.itemId, null)}
-                    aria-label={`Remove target for ${entry.item?.name || entry.itemId}`}
+                    aria-label={t('remove')}
                     className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer shrink-0"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -271,16 +303,18 @@ export default function SpendingInsightsView({
         <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3">
           <div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              Personal Staple Inflation Tracker
+              {t('inflationTitle')}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Tracks price drift across items logged on 2+ trips or receipts
+              {t('inflationSub')}
             </p>
           </div>
 
           {insights.inflationRows.length === 0 ? (
             <div className="py-5 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
-              Log 2+ trips or receipts with matching staples to spot real shelf price creep.
+              {isEs
+                ? 'Registra 2+ viajes o recibos con los mismos básicos para ver cómo cambian los precios.'
+                : 'Log 2+ trips or receipts with matching staples to spot real shelf price creep.'}
             </div>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -294,7 +328,8 @@ export default function SpendingInsightsView({
                         {row.name}
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                        ${row.earliestPrice.toFixed(2)} → ${row.latestPrice.toFixed(2)} ({row.samples} trips)
+                        ${row.earliestPrice.toFixed(2)} → ${row.latestPrice.toFixed(2)} ({row.samples}{' '}
+                        {isEs ? 'viajes' : 'trips'})
                       </div>
                     </div>
                     <div
@@ -329,25 +364,30 @@ export default function SpendingInsightsView({
           <div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
               <Receipt className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-              <span>Completed Shop Mode Trips</span>
+              <span>{t('completedTripsTitle')}</span>
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Actual register totals vs. CartScout checkout estimates
+              {isEs
+                ? 'Totales reales en caja vs. estimaciones de CartScout'
+                : 'Actual register totals vs. CartScout checkout estimates'}
             </p>
           </div>
 
           {completedTrips.length === 0 ? (
             <div className="py-5 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
-              Tap &ldquo;Complete Trip&rdquo; inside In-Store Shop Mode at checkout to log your actual total here.
+              {t('noTripsYet')}
             </div>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-48 overflow-y-auto">
               {completedTrips.slice(0, 12).map((trip) => {
                 const diff = Number((trip.actualTotal - trip.projectedTotal).toFixed(2));
-                const dateLabel = new Date(trip.completedAt).toLocaleDateString([], {
-                  month: 'short',
-                  day: 'numeric',
-                });
+                const dateLabel = new Date(trip.completedAt).toLocaleDateString(
+                  isEs ? 'es-US' : 'en-US',
+                  {
+                    month: 'short',
+                    day: 'numeric',
+                  }
+                );
                 return (
                   <div key={trip.id} className="py-2 flex items-center justify-between gap-2 text-xs">
                     <div className="min-w-0">
@@ -355,8 +395,8 @@ export default function SpendingInsightsView({
                         {trip.storeName} · {dateLabel}
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                        {trip.itemCount} items · Est ${trip.projectedTotal.toFixed(2)} vs Paid $
-                        {trip.actualTotal.toFixed(2)}
+                        {trip.itemCount} {isEs ? 'art.' : 'items'} · Est ${trip.projectedTotal.toFixed(2)} vs{' '}
+                        {isEs ? 'Pagado' : 'Paid'} ${trip.actualTotal.toFixed(2)}
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -372,7 +412,7 @@ export default function SpendingInsightsView({
                       <button
                         type="button"
                         onClick={() => onDeleteTrip(trip.id)}
-                        aria-label={`Delete trip from ${dateLabel}`}
+                        aria-label={t('remove')}
                         className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />

@@ -302,7 +302,7 @@ function findNearestFromDb(
 // 1. Multi-turn Gemini Chatbot Endpoint (supports gemini-3.1-flash-lite for online lookup; offline queries run on-device via AICore)
 app.post('/api/chat', async (req, res) => {
   try {
-    const { messages, model = 'gemini-3.1-flash-lite', zipCode, cartSummary } = req.body ?? {};
+    const { messages, model = 'gemini-3.1-flash-lite', zipCode, cartSummary, language = 'en' } = req.body ?? {};
     if (!Array.isArray(messages) || messages.length === 0) {
       return res.status(400).json({ error: 'A non-empty messages array is required.' });
     }
@@ -325,17 +325,19 @@ app.post('/api/chat', async (req, res) => {
     const selectedModel = typeof model === 'string' && validModels.includes(model) ? model : 'gemini-3.1-flash-lite';
     const safeZip = typeof zipCode === 'string' ? zipCode.slice(0, 80) : '37919';
     const safeCartSummary = cartSummary ? JSON.stringify(cartSummary).slice(0, 12000) : 'None provided';
+    const replyInSpanish = language === 'es';
 
     const systemInstruction = `You are the CartScout Grocery Savings & Meal Strategist, an expert retail pricing analyst specializing in Food City, Food Lion, and Walmart stores across the United States.
 Current shopper context:
 - Active ZIP Code: ${safeZip}
 - Active Grocery List & Pricing Summary: ${safeCartSummary}
+- Preferred Response Language: ${replyInSpanish ? 'Spanish (Español)' : 'English'}
 
 Your role:
 1. Help the user decide between a "Best Overall" (Single-Store) trip and an "Individual / Split-Store" trip using ONLY the verified prices in their summary (never invent or hallucinate missing store prices).
 2. Provide concrete, number-backed advice on store brand swaps (e.g., Walmart Great Value, Food Lion Nature's Promise / Food Lion brand, Food City Valu Time / Crav'n Flavor).
 3. Suggest budget-friendly recipes, unit-price comparisons, and practical shopping tips tailored to their ZIP code and list.
-4. Keep responses clear, well-structured, concise, and practical.`;
+4. Keep responses clear, well-structured, concise, and practical.${replyInSpanish ? '\n5. IMPORTANT: Write your entire response in natural, clear Spanish (Español).' : ''}`;
 
     const response = await generateWithFallback(ai, selectedModel, {
       contents: sanitizedMessages,

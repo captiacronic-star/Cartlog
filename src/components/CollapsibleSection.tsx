@@ -1,5 +1,6 @@
 import React from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface CollapsibleSectionProps {
   title: string;
@@ -25,6 +26,7 @@ export default function CollapsibleSection({
   flush = false,
   children,
 }: CollapsibleSectionProps) {
+  const { t } = useLanguage();
   const borderStyles =
     accent === 'red'
       ? 'border-red-300 dark:border-red-900/70 bg-red-50/40 dark:bg-red-950/30'
@@ -76,7 +78,7 @@ export default function CollapsibleSection({
             </span>
           )}
           <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-semibold">
-            <span className="hidden sm:inline">{isOpen ? 'Hide' : 'Show'}</span>
+            <span className="hidden sm:inline">{isOpen ? t('hide') : t('show')}</span>
             {isOpen ? (
               <ChevronUp className="w-3.5 h-3.5" />
             ) : (

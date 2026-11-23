@@ -59,30 +59,61 @@ const SPOKEN_NUMBER_WORDS: Record<string, number> = {
   ten: 10,
   eleven: 11,
   twelve: 12,
+  // Spanish spoken numbers
+  un: 1,
+  una: 1,
+  uno: 1,
+  dos: 2,
+  tres: 3,
+  cuatro: 4,
+  cinco: 5,
+  seis: 6,
+  siete: 7,
+  ocho: 8,
+  nueve: 9,
+  diez: 10,
+  once: 11,
+  doce: 12,
 };
+
+function inferBilingualCategory(itemName: string): GroceryCatalogItem['category'] {
+  const lower = itemName.toLowerCase();
+  if (/(leche|queso|huevos?|mantequilla|yogur|crema)/.test(lower)) return 'Dairy & Eggs';
+  if (/(pollo|carne|res|cerdo|bistec|tocino|salchicha|pavo|pescado|camar[oó]n|salm[oó]n|jam[oó]n)/.test(lower)) return 'Meat & Seafood';
+  if (/(manzana|pl[aá]tano|banana|lechuga|espinaca|tomate|jitomate|papa|patata|cebolla|zanahoria|aguacate|lim[oó]n|naranja|uva|fresa|cilantro|chile|fruta|verdura)/.test(lower)) return 'Produce';
+  if (/(pan|tortillas?|bolillo|pastel|dona|galletas?|bagel)/.test(lower)) return 'Bakery';
+  if (/(congelad|helado|pizza|papas fritas)/.test(lower)) return 'Frozen';
+  if (/(refresco|soda|jugo|agua|caf[eé]|t[eé]|bebida|cerveza)/.test(lower)) return 'Beverages';
+  if (/(papel higi[eé]nico|servilletas?|detergente|jab[oó]n|cloro|bolsas? de basura|limpiador|shampoo|champ[uú])/.test(lower)) return 'Household';
+  return inferGroceryCategory(itemName);
+}
 
 function toTitleCase(input: string): string {
   return input
     .trim()
     .replace(/\s+/g, ' ')
-    .replace(/\b([a-z])/g, (m) => m.toUpperCase());
+    .replace(/(^|\s)([a-záéíóúñ])/gi, (_, sep, ch) => `${sep}${ch.toUpperCase()}`);
 }
 
 /**
- * Parses natural spoken grocery lists such as:
+ * Parses natural spoken grocery lists in English or Spanish, such as:
  * "2 gallons whole milk, 3 pounds chicken breast, a dozen eggs, and paper towels"
+ * "2 galones de leche, 3 libras de pollo, una docena de huevos y pan"
  */
 export function parseVoiceGroceryTranscript(transcript: string): VoiceParsedGroceryItem[] {
   const cleaned = (transcript || '')
-    .replace(/\b(add|put|get|buy|need|please|to my list|on the list)\b/gi, ' ')
+    .replace(
+      /\b(add|put|get|buy|need|please|to my list|on the list|agrega|agregar|añade|añadir|pon|poner|compra|comprar|necesito|por favor|a mi lista|en la lista)\b/gi,
+      ' '
+    )
     .replace(/\s+/g, ' ')
     .trim();
 
   if (!cleaned) return [];
 
-  // Split by comma, semicolon, newline, or " and " / " also " / " plus "
+  // Split by comma, semicolon, newline, or English/Spanish conjunctions
   const chunks = cleaned
-    .split(/(?:,|;|\n|\band\b|\balso\b|\bplus\b)/i)
+    .split(/(?:,|;|\n|\band\b|\balso\b|\bplus\b|\by\b|\btambi[eé]n\b|\bm[aá]s\b)/i)
     .map((c) => c.trim())
     .filter((c) => c.length >= 2);
 
@@ -93,24 +124,32 @@ export function parseVoiceGroceryTranscript(transcript: string): VoiceParsedGroc
     let qty = 1;
     let unit = '1 Unit';
 
-    // Handle "a dozen ..." or "2 dozen ..."
-    const dozenMatch = working.match(/^(\d+|a|an|one|two|three|four)\s+dozens?\s+(?:of\s+)?(.+)$/i);
+    // Handle "a dozen ..." / "una docena de ..."
+    const dozenMatch = working.match(
+      /^(\d+|a|an|one|two|three|four|un|una|uno|dos|tres|cuatro)\s+(?:dozens?|docenas?)\s+(?:(?:of|de)\s+)?(.+)$/i
+    );
     if (dozenMatch) {
       const countToken = dozenMatch[1].toLowerCase();
       qty = SPOKEN_NUMBER_WORDS[countToken] ?? Math.max(1, Math.min(24, parseInt(countToken, 10) || 1));
       unit = '12 ct';
       working = dozenMatch[2].trim();
     } else {
-      // Handle "half gallon milk"
-      const halfMatch = working.match(/^(?:a\s+)?half\s+(gallon|gal|pound|lb|dozen)\s+(?:of\s+)?(.+)$/i);
+      // Handle "half gallon milk" / "medio galón de leche" / "media libra de queso"
+      const halfMatch = working.match(
+        /^(?:(?:a|un|una)\s+)?(?:half|medio|media)\s+(gallon|gal[oó]n|gal|pound|libra|lb|dozen|docena)\s+(?:(?:of|de)\s+)?(.+)$/i
+      );
       if (halfMatch) {
         const u = halfMatch[1].toLowerCase();
-        unit = u.startsWith('gal') ? '64 fl oz' : u.startsWith('lb') || u === 'pound' ? '0.5 lb' : '6 ct';
+        unit = u.startsWith('gal')
+          ? '64 fl oz'
+          : u.startsWith('lb') || u === 'pound' || u === 'libra'
+          ? '0.5 lb'
+          : '6 ct';
         working = halfMatch[2].trim();
       } else {
-        // Handle leading quantity + optional package unit ("2 gallons milk", "3 lb chicken breast", "2 boxes cereal")
+        // Handle leading quantity + optional package unit in EN/ES
         const qtyUnitMatch = working.match(
-          /^(\d+(?:\.\d+)?|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*(gallons?|gal|quarts?|qt|pounds?|lbs?|lb|ounces?|oz|liters?|l|packs?|boxes?|bags?|cans?|bottles?|cartons?|loaves?|loaf|bunches?|bunch|jars?|tubs?|containers?|rolls?|count|ct)?\s+(?:of\s+)?(.+)$/i
+          /^(\d+(?:\.\d+)?|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce)\s*(gallons?|gal[oó]n|galones|gal|quarts?|qt|pounds?|libras?|lbs?|lb|ounces?|onzas?|oz|liters?|litros?|l|packs?|paquetes?|boxes?|cajas?|bags?|bolsas?|cans?|latas?|bottles?|botellas?|cartons?|cartones?|loaves?|loaf|bunches?|bunch|manojos?|jars?|frascos?|tubs?|containers?|rolls?|rollos?|count|ct)?\s+(?:(?:of|de)\s+)?(.+)$/i
         );
         if (qtyUnitMatch) {
           const rawQty = qtyUnitMatch[1].toLowerCase();
@@ -119,19 +158,19 @@ export function parseVoiceGroceryTranscript(transcript: string): VoiceParsedGroc
           const rest = qtyUnitMatch[3].trim();
 
           if (rest.length >= 2) {
-            if (rawUnit && /^(pounds?|lbs?|lb)$/.test(rawUnit)) {
+            if (rawUnit && /^(pounds?|libras?|lbs?|lb)$/.test(rawUnit)) {
               qty = 1;
               unit = `${Number.isFinite(parsedNum) ? parsedNum : 1} lb`;
-            } else if (rawUnit && /^(ounces?|oz)$/.test(rawUnit)) {
+            } else if (rawUnit && /^(ounces?|onzas?|oz)$/.test(rawUnit)) {
               qty = 1;
               unit = `${Number.isFinite(parsedNum) ? parsedNum : 16} oz`;
-            } else if (rawUnit && /^(gallons?|gal)$/.test(rawUnit)) {
+            } else if (rawUnit && /^(gallons?|gal[oó]n|galones|gal)$/.test(rawUnit)) {
               qty = Math.max(1, Math.min(20, Math.round(parsedNum || 1)));
               unit = '1 gal';
             } else if (rawUnit && /^(quarts?|qt)$/.test(rawUnit)) {
               qty = Math.max(1, Math.min(20, Math.round(parsedNum || 1)));
               unit = '32 fl oz';
-            } else if (rawUnit && /^(liters?|l)$/.test(rawUnit)) {
+            } else if (rawUnit && /^(liters?|litros?|l)$/.test(rawUnit)) {
               qty = Math.max(1, Math.min(20, Math.round(parsedNum || 1)));
               unit = '1 L';
             } else if (rawUnit && /^(count|ct)$/.test(rawUnit)) {
@@ -139,7 +178,7 @@ export function parseVoiceGroceryTranscript(transcript: string): VoiceParsedGroc
               unit = `${Math.max(1, Math.round(parsedNum || 1))} ct`;
             } else {
               qty = Math.max(1, Math.min(25, Math.round(parsedNum || 1)));
-              unit = rawUnit ? `1 ${rawUnit.replace(/s$/, '')}` : '1 Unit';
+              unit = rawUnit ? `1 ${rawUnit.replace(/(es|s)$/, '')}` : '1 Unit';
             }
             working = rest;
           }
@@ -147,14 +186,14 @@ export function parseVoiceGroceryTranscript(transcript: string): VoiceParsedGroc
       }
     }
 
-    const finalName = toTitleCase(working.replace(/^of\s+/i, ''));
+    const finalName = toTitleCase(working.replace(/^(?:of|de)\s+/i, ''));
     if (finalName.length < 2) continue;
 
     results.push({
       name: finalName.slice(0, 80),
       qty: Math.max(1, Math.min(99, qty)),
       unit,
-      category: inferGroceryCategory(finalName),
+      category: inferBilingualCategory(finalName),
     });
   }
 

@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { RotateCcw, X } from 'lucide-react';
+import { useLanguage } from '../i18n/LanguageContext';
 
 export interface UndoToastState {
   id: number;
@@ -14,6 +15,8 @@ interface UndoToastProps {
 }
 
 export default function UndoToast({ toast, onDismiss, durationMs = 5000 }: UndoToastProps) {
+  const { t } = useLanguage();
+
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => {
@@ -44,12 +47,12 @@ export default function UndoToast({ toast, onDismiss, durationMs = 5000 }: UndoT
             className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-bold text-emerald-950 bg-emerald-400 hover:bg-emerald-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span>Undo</span>
+            <span>{t('undo')}</span>
           </button>
           <button
             type="button"
             onClick={onDismiss}
-            aria-label="Dismiss notification"
+            aria-label={t('close')}
             className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 dark:hover:bg-slate-700 transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />

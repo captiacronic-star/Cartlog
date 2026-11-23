@@ -2,6 +2,7 @@ import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import ErrorBoundary from './components/ErrorBoundary.tsx';
 import {OfflineIndicator} from './components/OfflineIndicator.tsx';
+import {LanguageProvider} from './i18n/LanguageContext.tsx';
 import './index.css';
 
 if (typeof window !== 'undefined') {
@@ -15,8 +16,10 @@ if (typeof window !== 'undefined') {
 
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
-    <App />
-    <OfflineIndicator />
+    <LanguageProvider>
+      <App />
+      <OfflineIndicator />
+    </LanguageProvider>
   </ErrorBoundary>
 );
 
