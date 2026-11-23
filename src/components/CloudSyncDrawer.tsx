@@ -1,14 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   Cloud,
   CloudDownload,
   CloudUpload,
   Copy,
   Download,
+  ExternalLink,
+  KeyRound,
   Loader2,
   LogIn,
   LogOut,
   RefreshCw,
+  ShieldAlert,
   Upload,
   Users,
   X,
@@ -27,20 +31,26 @@ import {
 } from 'firebase/firestore';
 import {
   auth,
+  AUTHORIZED_DEV_ORIGIN,
   BLUEPRINT_LIMITS,
   db,
+  FIREBASE_PROJECT_ID,
   generateHouseholdId,
   generateJoinCode,
   handleFirestoreError,
+  isUnauthorizedDomainError,
   OperationType,
   sanitizeJoinCode,
   sanitizePublicDisplayName,
   sanitizeValidId,
   sanitizeZipCode,
   signInWithGoogle,
+  signInWithGoogleTokens,
   signOutFirebase,
   stripUndefinedDeep,
 } from '../firebase';
+import { decodeBridgeTokenPayload } from './FirebaseAuthBridgeModal';
+import { useLanguage } from '../i18n/LanguageContext';
 import type { GroceryCatalogItem, StoreId, StoreMetadata } from '../data/groceryData';
 
 export interface CloudSyncCartEntry {
@@ -107,11 +117,15 @@ export default function CloudSyncDrawer({
   onApplyHouseholdCart,
   onCloudUserChange,
 }: CloudSyncDrawerProps) {
+  const { lang } = useLanguage();
   const [user, setUser] = useState<User | null>(auth.currentUser);
   const [authReady, setAuthReady] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [unauthorizedDomainHost, setUnauthorizedDomainHost] = useState<string | null>(null);
+  const [domainCopied, setDomainCopied] = useState(false);
+  const [bridgeCodeInput, setBridgeCodeInput] = useState('');
 
   const [householdNameInput, setHouseholdNameInput] = useState('Our Household List');
   const [joinHouseholdIdInput, setJoinHouseholdIdInput] = useState('');
@@ -130,10 +144,46 @@ export default function CloudSyncDrawer({
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
+      if (nextUser) {
+        setUnauthorizedDomainHost(null);
+        setErrorMessage(null);
+      }
       onCloudUserChange?.(nextUser);
     });
     return () => unsub();
   }, [onCloudUserChange]);
+
+  // Listen for OAuth credential handoff from the authorized dev domain bridge
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onMessage = async (event: MessageEvent) => {
+      if (event.origin !== AUTHORIZED_DEV_ORIGIN) return;
+      const data = event.data;
+      if (!data || typeof data !== 'object' || data.type !== 'CARTSCOUT_FIREBASE_OAUTH_CREDENTIAL') {
+        return;
+      }
+      const idToken = typeof data.idToken === 'string' ? data.idToken : null;
+      const accessToken = typeof data.accessToken === 'string' ? data.accessToken : null;
+      if (!idToken && !accessToken) return;
+      try {
+        setBusyAction('signin');
+        await signInWithGoogleTokens(idToken, accessToken);
+        setUnauthorizedDomainHost(null);
+        setErrorMessage(null);
+        setStatusMessage(
+          lang === 'es'
+            ? '¡Sesión iniciada con Google mediante puente autorizado!'
+            : 'Signed in with Google via authorized bridge!'
+        );
+      } catch (err: any) {
+        setErrorMessage(err?.message || 'Bridge sign-in failed.');
+      } finally {
+        setBusyAction(null);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [lang]);
 
   // Live Household Firestore Listener (only active when authReady && signed in && linked)
   useEffect(() => {
@@ -229,11 +279,70 @@ export default function CloudSyncDrawer({
     setErrorMessage(null);
     try {
       await signInWithGoogle();
-      showTempStatus('Signed in with Google.');
+      setUnauthorizedDomainHost(null);
+      showTempStatus(lang === 'es' ? 'Sesión iniciada con Google.' : 'Signed in with Google.');
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Sign-in cancelled or blocked.');
+      if (isUnauthorizedDomainError(err)) {
+        const currentHost =
+          typeof window !== 'undefined' && window.location.hostname
+            ? window.location.hostname
+            : 'ais-pre-qowygau5tet223fm2t22im-244351681856.us-west2.run.app';
+        setUnauthorizedDomainHost(currentHost);
+        setErrorMessage(null);
+      } else {
+        setErrorMessage(
+          err?.message ||
+            (lang === 'es'
+              ? 'Inicio de sesión cancelado o bloqueado.'
+              : 'Sign-in cancelled or blocked.')
+        );
+      }
     } finally {
       setBusyAction(null);
+    }
+  };
+
+  const handleBridgeCodeSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const decoded = decodeBridgeTokenPayload(bridgeCodeInput);
+    if (!decoded) {
+      setErrorMessage(
+        lang === 'es'
+          ? 'Código inválido. Copia el código completo desde la ventana del puente.'
+          : 'Invalid sign-in code. Copy the full 1-time code from the bridge window.'
+      );
+      return;
+    }
+    setBusyAction('bridge_code');
+    setErrorMessage(null);
+    try {
+      await signInWithGoogleTokens(decoded.idToken, decoded.accessToken);
+      setBridgeCodeInput('');
+      setUnauthorizedDomainHost(null);
+      showTempStatus(
+        lang === 'es'
+          ? '¡Sesión iniciada con Google correctamente!'
+          : 'Signed in with Google via 1-time code!'
+      );
+    } catch (err: any) {
+      setErrorMessage(
+        err?.message ||
+          (lang === 'es'
+            ? 'El código expiró o no es válido. Genera uno nuevo.'
+            : 'Sign-in code expired or invalid. Please generate a fresh code.')
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCopyDomainHost = async (host: string) => {
+    try {
+      await navigator.clipboard.writeText(host);
+      setDomainCopied(true);
+      setTimeout(() => setDomainCopied(false), 3000);
+    } catch {
+      // ignore
     }
   };
 
@@ -241,7 +350,7 @@ export default function CloudSyncDrawer({
     setBusyAction('signout');
     try {
       await signOutFirebase();
-      showTempStatus('Signed out.');
+      showTempStatus(lang === 'es' ? 'Sesión cerrada.' : 'Signed out.');
     } finally {
       setBusyAction(null);
     }
@@ -741,21 +850,29 @@ export default function CloudSyncDrawer({
 
   return (
     <div className="fixed inset-0 z-[70] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
-        <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between sticky top-0 bg-white z-10">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
+        <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between sticky top-0 bg-white dark:bg-slate-900 z-10">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-xl bg-emerald-700 text-white flex items-center justify-center">
               <Cloud className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Cloud Sync, Household &amp; Backup</h3>
-              <p className="text-[11px] text-slate-500">Sync across devices or export your entire pricebook</p>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                {lang === 'es'
+                  ? 'Sincronización en la Nube, Hogar y Respaldo'
+                  : 'Cloud Sync, Household & Backup'}
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {lang === 'es'
+                  ? 'Sincroniza entre dispositivos o exporta tus precios y listas'
+                  : 'Sync across devices or export your entire pricebook'}
+              </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -763,58 +880,180 @@ export default function CloudSyncDrawer({
 
         <div className="p-4 space-y-4">
           {statusMessage && (
-            <div className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
+            <div className="text-xs font-medium text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 rounded-xl px-3 py-2">
               {statusMessage}
             </div>
           )}
           {errorMessage && (
-            <div className="text-xs font-medium text-red-800 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
+            <div className="text-xs font-medium text-red-800 dark:text-red-200 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 rounded-xl px-3 py-2">
               {errorMessage}
             </div>
           )}
 
+          {unauthorizedDomainHost && !user && (
+            <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/90 dark:bg-amber-950/40 p-3.5 space-y-3">
+              <div className="flex items-start gap-2">
+                <ShieldAlert className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="text-xs font-bold text-amber-950 dark:text-amber-100">
+                    {lang === 'es'
+                      ? 'Dominio compartido aún no autorizado en Firebase Auth'
+                      : 'Shared App Domain Not Yet in Firebase Authorized Domains'}
+                  </div>
+                  <p className="text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+                    {lang === 'es'
+                      ? 'Firebase bloquea las ventanas emergentes en dominios nuevos hasta que los agregas en Firebase Console, o puedes iniciar sesión ahora mismo usando el Puente Autorizado:'
+                      : 'Firebase blocks OAuth popups on shared/preview hostnames until added in Firebase Console, or you can sign in right now via the Authorized Bridge:'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Option A: Instant Sign-In via Authorized Dev Bridge */}
+              <div className="rounded-lg bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/80 p-2.5 space-y-2">
+                <div className="text-[11px] font-bold text-slate-900 dark:text-slate-100">
+                  {lang === 'es'
+                    ? 'Opción A — Iniciar sesión ahora mediante Puente Autorizado'
+                    : 'Option A — Sign In Right Now via Authorized Bridge'}
+                </div>
+                <a
+                  href={`${AUTHORIZED_DEV_ORIGIN}/?firebaseAuthBridge=1&origin=${encodeURIComponent(
+                    typeof window !== 'undefined' ? window.location.origin : ''
+                  )}`}
+                  target="_blank"
+                  rel="opener"
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-colors"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'es'
+                      ? 'Abrir Puente de Inicio de Sesión con Google'
+                      : 'Open Authorized Google Sign-In Bridge'}
+                  </span>
+                  <ExternalLink className="w-3 h-3 opacity-80" />
+                </a>
+
+                <form onSubmit={handleBridgeCodeSignIn} className="flex items-center gap-1.5 pt-1">
+                  <input
+                    type="text"
+                    value={bridgeCodeInput}
+                    onChange={(e) => setBridgeCodeInput(e.target.value)}
+                    placeholder={
+                      lang === 'es'
+                        ? 'Pega aquí el código de 1 uso del puente...'
+                        : 'Or paste 1-Time Sign-In Code from bridge...'
+                    }
+                    className="flex-1 px-2.5 py-1.5 text-[11px] font-mono bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busyAction !== null || !bridgeCodeInput.trim()}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    {busyAction === 'bridge_code' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : lang === 'es' ? (
+                      'Verificar'
+                    ) : (
+                      'Sign In'
+                    )}
+                  </button>
+                </form>
+              </div>
+
+              {/* Option B: 1-Time Permanent Fix in Firebase Console */}
+              <div className="rounded-lg bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/80 p-2.5 space-y-2">
+                <div className="text-[11px] font-bold text-slate-900 dark:text-slate-100">
+                  {lang === 'es'
+                    ? 'Opción B — Autorizar este dominio permanentemente (15 seg)'
+                    : 'Option B — Authorize This Domain Permanently (15 sec)'}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <code className="flex-1 px-2 py-1.5 text-[10px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 rounded border border-slate-200 dark:border-slate-700 truncate">
+                    {unauthorizedDomainHost}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyDomainHost(unauthorizedDomainHost)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-[11px] font-semibold cursor-pointer shrink-0"
+                  >
+                    {domainCopied ? (
+                      <Check className="w-3 h-3 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    <span>
+                      {domainCopied
+                        ? lang === 'es'
+                          ? 'Copiado'
+                          : 'Copied'
+                        : lang === 'es'
+                          ? '1. Copiar Dominio'
+                          : '1. Copy Domain'}
+                    </span>
+                  </button>
+                </div>
+                <a
+                  href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-[11px] font-semibold transition-colors"
+                >
+                  <span>
+                    {lang === 'es'
+                      ? '2. Abrir Firebase Auth → Dominios autorizados → Agregar'
+                      : '2. Open Firebase Auth Settings → Authorized domains → Add'}
+                  </span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+            </div>
+          )}
+
           {/* Section 1: Google Account & Personal Cloud Vault */}
-          <div className="rounded-xl border border-slate-200 p-3.5 space-y-3">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-bold text-slate-900 uppercase tracking-wide">
-                1. Personal Cloud Backup
+              <div className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wide">
+                {lang === 'es' ? '1. Respaldo Personal en la Nube' : '1. Personal Cloud Backup'}
               </div>
               {user ? (
                 <button
                   type="button"
                   onClick={handleSignOut}
                   disabled={busyAction !== null}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                  Sign Out
+                  {lang === 'es' ? 'Cerrar Sesión' : 'Sign Out'}
                 </button>
               ) : null}
             </div>
 
             {!user ? (
               <div className="space-y-2.5">
-                <p className="text-xs text-slate-600">
-                  Sign in with Google to back up your verified pricebook, saved lists, and settings to the cloud or sync live with your household.
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  {lang === 'es'
+                    ? 'Inicia sesión con Google para respaldar tus precios verificados, listas guardadas y ajustes en la nube o sincronizar en vivo con tu hogar.'
+                    : 'Sign in with Google to back up your verified pricebook, saved lists, and settings to the cloud or sync live with your household.'}
                 </p>
                 <button
                   type="button"
                   onClick={handleSignIn}
                   disabled={busyAction !== null}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-emerald-700 text-white text-xs font-bold hover:bg-slate-800 dark:hover:bg-emerald-600 cursor-pointer disabled:opacity-50"
                 >
                   {busyAction === 'signin' ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
                     <LogIn className="w-4 h-4" />
                   )}
-                  <span>Sign in with Google</span>
+                  <span>{lang === 'es' ? 'Iniciar sesión con Google' : 'Sign in with Google'}</span>
                 </button>
               </div>
             ) : (
               <div className="space-y-3">
-                <div className="text-xs text-slate-600 bg-slate-50 rounded-lg px-3 py-2 border border-slate-100">
-                  Signed in as <strong className="text-slate-900">{user.displayName || user.email}</strong>
+                <div className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 rounded-lg px-3 py-2 border border-slate-100 dark:border-slate-800">
+                  {lang === 'es' ? 'Conectado como ' : 'Signed in as '}
+                  <strong className="text-slate-900 dark:text-white">{user.displayName || user.email}</strong>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <button

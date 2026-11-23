@@ -1,5 +1,12 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithCredential,
+  signInWithPopup,
+  signOut,
+  type UserCredential,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -7,6 +14,17 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const AUTHORIZED_DEV_ORIGIN =
+  'https://ais-dev-qowygau5tet223fm2t22im-244351681856.us-west2.run.app';
+export const ALLOWED_BRIDGE_TARGET_ORIGINS = new Set<string>([
+  'https://ais-pre-qowygau5tet223fm2t22im-244351681856.us-west2.run.app',
+  'https://ais-dev-qowygau5tet223fm2t22im-244351681856.us-west2.run.app',
+  'http://localhost:3000',
+  'http://localhost:5173',
+  'https://localhost',
+  'http://localhost',
+]);
 
 export enum OperationType {
   CREATE = 'create',
@@ -74,8 +92,37 @@ if (typeof window !== 'undefined') {
   void testConnection();
 }
 
-export async function signInWithGoogle() {
+export async function signInWithGoogle(): Promise<UserCredential> {
   return signInWithPopup(auth, googleProvider);
+}
+
+export function extractGoogleOAuthTokens(result: UserCredential): {
+  idToken: string | null;
+  accessToken: string | null;
+} {
+  const cred = GoogleAuthProvider.credentialFromResult(result);
+  return {
+    idToken: cred?.idToken ?? null,
+    accessToken: cred?.accessToken ?? null,
+  };
+}
+
+export async function signInWithGoogleTokens(
+  idToken?: string | null,
+  accessToken?: string | null
+): Promise<UserCredential> {
+  const credential = GoogleAuthProvider.credential(idToken ?? null, accessToken ?? null);
+  return signInWithCredential(auth, credential);
+}
+
+export function isUnauthorizedDomainError(err: unknown): boolean {
+  const code = (err as { code?: string })?.code || '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    code === 'auth/unauthorized-domain' ||
+    msg.includes('auth/unauthorized-domain') ||
+    msg.includes('unauthorized-domain')
+  );
 }
 
 export async function signOutFirebase() {
