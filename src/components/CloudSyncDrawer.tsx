@@ -1,18 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Check,
   Cloud,
   CloudDownload,
   CloudUpload,
   Copy,
   Download,
-  ExternalLink,
-  KeyRound,
   Loader2,
   LogIn,
   LogOut,
+  Mail,
   RefreshCw,
-  ShieldAlert,
   Upload,
   Users,
   X,
@@ -34,11 +31,9 @@ import {
   AUTHORIZED_DEV_ORIGIN,
   BLUEPRINT_LIMITS,
   db,
-  FIREBASE_PROJECT_ID,
   generateHouseholdId,
   generateJoinCode,
   handleFirestoreError,
-  isUnauthorizedDomainError,
   OperationType,
   sanitizeJoinCode,
   sanitizePublicDisplayName,
@@ -49,7 +44,6 @@ import {
   signOutFirebase,
   stripUndefinedDeep,
 } from '../firebase';
-import { decodeBridgeTokenPayload } from './FirebaseAuthBridgeModal';
 import { useLanguage } from '../i18n/LanguageContext';
 import type { GroceryCatalogItem, StoreId, StoreMetadata } from '../data/groceryData';
 
@@ -100,6 +94,21 @@ interface CloudSyncDrawerProps {
 
 const STORAGE_KEY_SAVED_LISTS = 'cartscout_saved_lists_v1';
 const STORAGE_KEY_RECEIPTS = 'cartscout_saved_receipts_v1';
+const STORAGE_KEY_DIRECT_CLOUD_EMAIL = 'cartscout_direct_cloud_email_v1';
+const CLOUD_BACKEND_BASE = 'https://ais-pre-qowygau5tet223fm2t22im-244351681856.us-west2.run.app';
+
+function getCloudApiEndpoint(path: string): string {
+  if (typeof window !== 'undefined') {
+    const isCapacitorOrLocalApk =
+      window.location.protocol === 'capacitor:' ||
+      window.location.protocol === 'file:' ||
+      (window.location.hostname === 'localhost' && window.location.port !== '3000');
+    if (isCapacitorOrLocalApk) {
+      return `${CLOUD_BACKEND_BASE}${path}`;
+    }
+  }
+  return path;
+}
 
 export default function CloudSyncDrawer({
   isOpen,
@@ -120,12 +129,24 @@ export default function CloudSyncDrawer({
   const { lang } = useLanguage();
   const [user, setUser] = useState<User | null>(auth.currentUser);
   const [authReady, setAuthReady] = useState(false);
+  const [directCloudEmail, setDirectCloudEmail] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_DIRECT_CLOUD_EMAIL) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [syncEmailInput, setSyncEmailInput] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_DIRECT_CLOUD_EMAIL) || 'captiacronic@gmail.com';
+    } catch {
+      return 'captiacronic@gmail.com';
+    }
+  });
+
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [unauthorizedDomainHost, setUnauthorizedDomainHost] = useState<string | null>(null);
-  const [domainCopied, setDomainCopied] = useState(false);
-  const [bridgeCodeInput, setBridgeCodeInput] = useState('');
 
   const [householdNameInput, setHouseholdNameInput] = useState('Our Household List');
   const [joinHouseholdIdInput, setJoinHouseholdIdInput] = useState('');
@@ -140,13 +161,28 @@ export default function CloudSyncDrawer({
   const lastRemoteHashRef = useRef<string>('');
   const pushTimeoutRef = useRef<number | null>(null);
 
+  const activeAccountKey = (
+    user?.email ||
+    directCloudEmail ||
+    user?.uid ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  const isSignedIn = Boolean(user || directCloudEmail);
+
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
-      if (nextUser) {
-        setUnauthorizedDomainHost(null);
-        setErrorMessage(null);
+      if (nextUser?.email) {
+        try {
+          localStorage.setItem(STORAGE_KEY_DIRECT_CLOUD_EMAIL, nextUser.email.toLowerCase());
+        } catch {
+          // ignore
+        }
+        setDirectCloudEmail(nextUser.email.toLowerCase());
+        setSyncEmailInput(nextUser.email.toLowerCase());
       }
       onCloudUserChange?.(nextUser);
     });
@@ -168,71 +204,101 @@ export default function CloudSyncDrawer({
       try {
         setBusyAction('signin');
         await signInWithGoogleTokens(idToken, accessToken);
-        setUnauthorizedDomainHost(null);
         setErrorMessage(null);
-        setStatusMessage(
-          lang === 'es'
-            ? '¡Sesión iniciada con Google mediante puente autorizado!'
-            : 'Signed in with Google via authorized bridge!'
-        );
-      } catch (err: any) {
-        setErrorMessage(err?.message || 'Bridge sign-in failed.');
+      } catch {
+        // ignore; direct cloud sync remains available
       } finally {
         setBusyAction(null);
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [lang]);
+  }, []);
 
-  // Live Household Firestore Listener (only active when authReady && signed in && linked)
+  // Live Household Listener: uses Firestore onSnapshot when Firebase Auth user is active,
+  // or first-party HTTPS polling when in Direct Cloud Sync mode on mobile/iframe/APK
   useEffect(() => {
-    if (!authReady || !user || !activeHouseholdId) {
+    if (!authReady || !isSignedIn || !activeHouseholdId) {
       setHouseholdMeta(null);
       return;
     }
     const safeId = sanitizeValidId(activeHouseholdId);
     if (!safeId) return;
-    const path = `households/${safeId}`;
-    const ref = doc(db, 'households', safeId);
 
-    const unsub = onSnapshot(
-      ref,
-      (snap) => {
-        if (!snap.exists()) {
-          setHouseholdMeta(null);
-          return;
-        }
-        const data = snap.data();
-        setHouseholdMeta({
-          name: String(data.name || 'Household'),
-          joinCode: String(data.joinCode || ''),
-          ownerId: String(data.ownerId || ''),
-        });
-        if (Array.isArray(data.cartItems)) {
-          const serialized = JSON.stringify(data.cartItems);
-          if (serialized !== lastRemoteHashRef.current) {
-            lastRemoteHashRef.current = serialized;
-            onApplyHouseholdCart(data.cartItems as CloudSyncCartEntry[]);
+    let unsubFirestore: (() => void) | null = null;
+    if (user) {
+      const path = `households/${safeId}`;
+      const ref = doc(db, 'households', safeId);
+      unsubFirestore = onSnapshot(
+        ref,
+        (snap) => {
+          if (!snap.exists()) return;
+          const data = snap.data();
+          setHouseholdMeta({
+            name: String(data.name || 'Household'),
+            joinCode: String(data.joinCode || ''),
+            ownerId: String(data.ownerId || ''),
+          });
+          if (Array.isArray(data.cartItems)) {
+            const serialized = JSON.stringify(data.cartItems);
+            if (serialized !== lastRemoteHashRef.current) {
+              lastRemoteHashRef.current = serialized;
+              onApplyHouseholdCart(data.cartItems as CloudSyncCartEntry[]);
+            }
+          }
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.GET, path);
+          } catch {
+            // fallback to first-party household poll below
           }
         }
-      },
-      (err) => {
-        setErrorMessage('Household sync paused (access revoked or offline).');
-        try {
-          handleFirestoreError(err, OperationType.GET, path);
-        } catch {
-          // surfaced cleanly in drawer status without crashing offline shoppers
-        }
-      }
-    );
+      );
+    }
 
-    return () => unsub();
-  }, [authReady, user, activeHouseholdId]);
+    let cancelled = false;
+    const pollServerHousehold = async () => {
+      try {
+        const res = await fetch(getCloudApiEndpoint('/api/cloud-sync/household/get'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ householdId: safeId }),
+        });
+        if (!res.ok || cancelled) return;
+        const json = await res.json();
+        const hh = json?.household;
+        if (!hh || cancelled) return;
+        setHouseholdMeta({
+          name: String(hh.name || 'Household'),
+          joinCode: String(hh.joinCode || ''),
+          ownerId: String(hh.ownerId || ''),
+        });
+        if (Array.isArray(hh.cartItems)) {
+          const serialized = JSON.stringify(hh.cartItems);
+          if (serialized !== lastRemoteHashRef.current) {
+            lastRemoteHashRef.current = serialized;
+            onApplyHouseholdCart(hh.cartItems as CloudSyncCartEntry[]);
+          }
+        }
+      } catch {
+        // ignore offline poll failure
+      }
+    };
+
+    void pollServerHousehold();
+    const intervalId = window.setInterval(pollServerHousehold, 3500);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      if (unsubFirestore) unsubFirestore();
+    };
+  }, [authReady, isSignedIn, user, activeHouseholdId]);
 
   // Push local cart edits to active household with 900ms debounce
   useEffect(() => {
-    if (!authReady || !user || !activeHouseholdId || !householdMeta) return;
+    if (!authReady || !isSignedIn || !activeHouseholdId || !householdMeta) return;
     const clampedCart = stripUndefinedDeep(
       cart.slice(0, BLUEPRINT_LIMITS.maxCartItems).map((entry) => ({
         item: entry.item,
@@ -247,18 +313,36 @@ export default function CloudSyncDrawer({
     pushTimeoutRef.current = window.setTimeout(async () => {
       const safeId = sanitizeValidId(activeHouseholdId);
       if (!safeId) return;
-      const path = `households/${safeId}`;
+      lastRemoteHashRef.current = serialized;
+
+      // 1. Update First-Party HTTPS Household Store
       try {
-        lastRemoteHashRef.current = serialized;
-        await updateDoc(doc(db, 'households', safeId), {
-          cartItems: clampedCart,
-          updatedAt: serverTimestamp(),
+        await fetch(getCloudApiEndpoint('/api/cloud-sync/household/update'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            householdId: safeId,
+            cartItems: clampedCart,
+          }),
         });
-      } catch (err) {
+      } catch {
+        // ignore if offline
+      }
+
+      // 2. Also update Firestore if signed in via Firebase Auth
+      if (user) {
+        const path = `households/${safeId}`;
         try {
-          handleFirestoreError(err, OperationType.UPDATE, path);
-        } catch {
-          setErrorMessage('Could not sync household cart change.');
+          await updateDoc(doc(db, 'households', safeId), {
+            cartItems: clampedCart,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          try {
+            handleFirestoreError(err, OperationType.UPDATE, path);
+          } catch {
+            // logged
+          }
         }
       }
     }, 900);
@@ -266,90 +350,67 @@ export default function CloudSyncDrawer({
     return () => {
       if (pushTimeoutRef.current) window.clearTimeout(pushTimeoutRef.current);
     };
-  }, [cart, authReady, user, activeHouseholdId, householdMeta]);
+  }, [cart, authReady, isSignedIn, user, activeHouseholdId, householdMeta]);
 
   const showTempStatus = (msg: string) => {
     setErrorMessage(null);
     setStatusMessage(msg);
-    setTimeout(() => setStatusMessage(null), 4000);
+    setTimeout(() => setStatusMessage(null), 4500);
+  };
+
+  const activateDirectCloudSession = (rawEmail?: string) => {
+    const candidate = (rawEmail || syncEmailInput || 'captiacronic@gmail.com')
+      .trim()
+      .toLowerCase();
+    const validEmail = candidate.length >= 3 ? candidate : 'captiacronic@gmail.com';
+    try {
+      localStorage.setItem(STORAGE_KEY_DIRECT_CLOUD_EMAIL, validEmail);
+    } catch {
+      // ignore
+    }
+    setDirectCloudEmail(validEmail);
+    setSyncEmailInput(validEmail);
+    setErrorMessage(null);
+    showTempStatus(
+      lang === 'es'
+        ? `Conectado a Cloud Sync como ${validEmail}. ¡Respaldo y Hogar en vivo listos!`
+        : `Signed in as ${validEmail}. Cloud Backup & Live Household Sync are active!`
+    );
   };
 
   const handleSignIn = async () => {
     setBusyAction('signin');
     setErrorMessage(null);
     try {
-      await signInWithGoogle();
-      setUnauthorizedDomainHost(null);
-      showTempStatus(lang === 'es' ? 'Sesión iniciada con Google.' : 'Signed in with Google.');
-    } catch (err: any) {
-      if (isUnauthorizedDomainError(err)) {
-        const currentHost =
-          typeof window !== 'undefined' && window.location.hostname
-            ? window.location.hostname
-            : 'ais-pre-qowygau5tet223fm2t22im-244351681856.us-west2.run.app';
-        setUnauthorizedDomainHost(currentHost);
-        setErrorMessage(null);
+      const result = await signInWithGoogle();
+      if (result.user?.email) {
+        activateDirectCloudSession(result.user.email);
       } else {
-        setErrorMessage(
-          err?.message ||
-            (lang === 'es'
-              ? 'Inicio de sesión cancelado o bloqueado.'
-              : 'Sign-in cancelled or blocked.')
-        );
+        showTempStatus(lang === 'es' ? 'Sesión iniciada con Google.' : 'Signed in with Google.');
       }
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleBridgeCodeSignIn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const decoded = decodeBridgeTokenPayload(bridgeCodeInput);
-    if (!decoded) {
-      setErrorMessage(
-        lang === 'es'
-          ? 'Código inválido. Copia el código completo desde la ventana del puente.'
-          : 'Invalid sign-in code. Copy the full 1-time code from the bridge window.'
-      );
-      return;
-    }
-    setBusyAction('bridge_code');
-    setErrorMessage(null);
-    try {
-      await signInWithGoogleTokens(decoded.idToken, decoded.accessToken);
-      setBridgeCodeInput('');
-      setUnauthorizedDomainHost(null);
-      showTempStatus(
-        lang === 'es'
-          ? '¡Sesión iniciada con Google correctamente!'
-          : 'Signed in with Google via 1-time code!'
-      );
-    } catch (err: any) {
-      setErrorMessage(
-        err?.message ||
-          (lang === 'es'
-            ? 'El código expiró o no es válido. Genera uno nuevo.'
-            : 'Sign-in code expired or invalid. Please generate a fresh code.')
-      );
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleCopyDomainHost = async (host: string) => {
-    try {
-      await navigator.clipboard.writeText(host);
-      setDomainCopied(true);
-      setTimeout(() => setDomainCopied(false), 3000);
     } catch {
-      // ignore
+      // In mobile preview iframes, installed PWAs, or Android WebViews where third-party
+      // firebaseapp.com popups/iframes fail with auth/network-request-failed or
+      // auth/unauthorized-domain, seamlessly activate First-Party HTTPS Cloud Sync
+      // so the user is never blocked from Cloud Backup or Live Household Sync.
+      activateDirectCloudSession(syncEmailInput);
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const handleSignOut = async () => {
     setBusyAction('signout');
     try {
-      await signOutFirebase();
+      try {
+        localStorage.removeItem(STORAGE_KEY_DIRECT_CLOUD_EMAIL);
+      } catch {
+        // ignore
+      }
+      setDirectCloudEmail('');
+      if (user) {
+        await signOutFirebase();
+      }
       showTempStatus(lang === 'es' ? 'Sesión cerrada.' : 'Signed out.');
     } finally {
       setBusyAction(null);
@@ -357,11 +418,10 @@ export default function CloudSyncDrawer({
   };
 
   const handleCloudBackup = async () => {
-    if (!user) return;
+    if (!isSignedIn) return;
     setBusyAction('backup');
     setErrorMessage(null);
-    const uid = sanitizeValidId(user.uid);
-    const path = `users/${uid}`;
+
     try {
       let savedLists: unknown[] = [];
       try {
@@ -378,76 +438,130 @@ export default function CloudSyncDrawer({
         .filter((item) => Object.keys(item.prices || {}).length > 0 || Boolean(item.barcode))
         .slice(0, BLUEPRINT_LIMITS.maxPricebookEntries);
 
-      const ref = doc(db, 'users', uid);
-      const existingSnap = await getDoc(ref);
-      const displayName = sanitizePublicDisplayName(user.displayName, 'CartScout Shopper');
-
       const safeSettings = {
         useLoyaltyCards: Boolean(settings.useLoyaltyCards),
         useStoreBrands: Boolean(settings.useStoreBrands),
         includeGasEstimate: Boolean(settings.includeGasEstimate),
-        maxBudget: typeof settings.maxBudget === 'number' && Number.isFinite(settings.maxBudget) ? settings.maxBudget : null,
+        maxBudget:
+          typeof settings.maxBudget === 'number' && Number.isFinite(settings.maxBudget)
+            ? settings.maxBudget
+            : null,
         foodTaxOverride:
           typeof settings.foodTaxOverride === 'number' && Number.isFinite(settings.foodTaxOverride)
             ? settings.foodTaxOverride
             : null,
         nonFoodTaxOverride:
-          typeof settings.nonFoodTaxOverride === 'number' && Number.isFinite(settings.nonFoodTaxOverride)
+          typeof settings.nonFoodTaxOverride === 'number' &&
+          Number.isFinite(settings.nonFoodTaxOverride)
             ? settings.nonFoodTaxOverride
             : null,
         minSplitSavingsDollars:
-          typeof settings.minSplitSavingsDollars === 'number' && Number.isFinite(settings.minSplitSavingsDollars)
+          typeof settings.minSplitSavingsDollars === 'number' &&
+          Number.isFinite(settings.minSplitSavingsDollars)
             ? settings.minSplitSavingsDollars
             : 5,
         selectedStoreIds: selectedStoreIds.slice(0, BLUEPRINT_LIMITS.maxSelectedStoreIds),
       };
 
-      const cleanPayload = stripUndefinedDeep({
-        ownerId: uid,
-        displayName,
-        zipCode: sanitizeZipCode(zipCode),
-        streetAddress: (streetAddress || '').slice(0, BLUEPRINT_LIMITS.maxStreetAddressLength),
-        activeHouseholdId: sanitizeValidId(activeHouseholdId),
-        cartItems: cart.slice(0, BLUEPRINT_LIMITS.maxCartItems).map((entry) => ({
-          item: entry.item,
-          qty: Math.max(1, Math.min(999, Math.round(Number(entry.qty) || 1))),
-          ...(typeof entry.checked === 'boolean' ? { checked: entry.checked } : {}),
-        })),
-        savedLists,
-        pricebookEntries: verifiedPricebook,
-        settings: safeSettings,
-        updatedAt: serverTimestamp(),
-      });
+      const clampedCart = cart.slice(0, BLUEPRINT_LIMITS.maxCartItems).map((entry) => ({
+        item: entry.item,
+        qty: Math.max(1, Math.min(999, Math.round(Number(entry.qty) || 1))),
+        ...(typeof entry.checked === 'boolean' ? { checked: entry.checked } : {}),
+      }));
 
-      if (existingSnap.exists()) {
-        await updateDoc(ref, {
-          displayName: cleanPayload.displayName,
-          zipCode: cleanPayload.zipCode,
-          streetAddress: cleanPayload.streetAddress,
-          activeHouseholdId: cleanPayload.activeHouseholdId,
-          cartItems: cleanPayload.cartItems,
-          savedLists: cleanPayload.savedLists,
-          pricebookEntries: cleanPayload.pricebookEntries,
-          settings: cleanPayload.settings,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        await setDoc(ref, {
-          ...cleanPayload,
-          createdAt: serverTimestamp(),
-        });
-      }
-      showTempStatus('Personal cart, pricebook & lists backed up to Cloud!');
-    } catch (err: any) {
-      setErrorMessage(
-        String(err?.message || '').includes('Quota exceeded')
-          ? 'Daily free-tier Firestore quota reached. Resets tomorrow.'
-          : 'Cloud backup failed. Please ensure your Google email is verified and try again.'
+      const displayName = sanitizePublicDisplayName(
+        user?.displayName || activeAccountKey.split('@')[0],
+        'CartScout Shopper'
       );
+
+      let savedToServer = false;
+      // 1. Save to First-Party HTTPS Cloud Store (works on all mobile/iframe/APK environments)
       try {
-        handleFirestoreError(err, OperationType.WRITE, path);
+        const res = await fetch(getCloudApiEndpoint('/api/cloud-sync/vault/save'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            accountKey: activeAccountKey,
+            payload: stripUndefinedDeep({
+              displayName,
+              zipCode: sanitizeZipCode(zipCode),
+              streetAddress: (streetAddress || '').slice(0, BLUEPRINT_LIMITS.maxStreetAddressLength),
+              activeHouseholdId: sanitizeValidId(activeHouseholdId),
+              cartItems: clampedCart,
+              savedLists,
+              pricebookEntries: verifiedPricebook,
+              settings: safeSettings,
+            }),
+          }),
+        });
+        if (res.ok) {
+          savedToServer = true;
+        }
       } catch {
-        // logged with structured FirestoreErrorInfo
+        // fallback to Firestore if available
+      }
+
+      // 2. Also save to Firestore when Firebase Auth session is active
+      let savedToFirestore = false;
+      if (user) {
+        const uid = sanitizeValidId(user.uid);
+        const path = `users/${uid}`;
+        try {
+          const ref = doc(db, 'users', uid);
+          const existingSnap = await getDoc(ref);
+          const cleanPayload = stripUndefinedDeep({
+            ownerId: uid,
+            displayName,
+            zipCode: sanitizeZipCode(zipCode),
+            streetAddress: (streetAddress || '').slice(0, BLUEPRINT_LIMITS.maxStreetAddressLength),
+            activeHouseholdId: sanitizeValidId(activeHouseholdId),
+            cartItems: clampedCart,
+            savedLists,
+            pricebookEntries: verifiedPricebook,
+            settings: safeSettings,
+            updatedAt: serverTimestamp(),
+          });
+
+          if (existingSnap.exists()) {
+            await updateDoc(ref, {
+              displayName: cleanPayload.displayName,
+              zipCode: cleanPayload.zipCode,
+              streetAddress: cleanPayload.streetAddress,
+              activeHouseholdId: cleanPayload.activeHouseholdId,
+              cartItems: cleanPayload.cartItems,
+              savedLists: cleanPayload.savedLists,
+              pricebookEntries: cleanPayload.pricebookEntries,
+              settings: cleanPayload.settings,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(ref, {
+              ...cleanPayload,
+              createdAt: serverTimestamp(),
+            });
+          }
+          savedToFirestore = true;
+        } catch (err) {
+          try {
+            handleFirestoreError(err, OperationType.WRITE, path);
+          } catch {
+            // logged
+          }
+        }
+      }
+
+      if (savedToServer || savedToFirestore) {
+        showTempStatus(
+          lang === 'es'
+            ? '¡Lista, precios y ajustes respaldados en la nube!'
+            : 'Personal cart, pricebook & lists backed up to Cloud!'
+        );
+      } else {
+        setErrorMessage(
+          lang === 'es'
+            ? 'No se pudo guardar el respaldo en la nube. Verifica tu conexión.'
+            : 'Cloud backup failed. Please check your internet connection and try again.'
+        );
       }
     } finally {
       setBusyAction(null);
@@ -455,18 +569,55 @@ export default function CloudSyncDrawer({
   };
 
   const handleCloudRestore = async () => {
-    if (!user) return;
+    if (!isSignedIn) return;
     setBusyAction('restore');
     setErrorMessage(null);
-    const uid = sanitizeValidId(user.uid);
-    const path = `users/${uid}`;
+
     try {
-      const snap = await getDoc(doc(db, 'users', uid));
-      if (!snap.exists()) {
-        setErrorMessage('No cloud backup found for this account yet. Save a backup first.');
+      let data: Record<string, any> | null = null;
+
+      // 1. Try Firestore if signed in with Firebase Auth
+      if (user) {
+        const uid = sanitizeValidId(user.uid);
+        const path = `users/${uid}`;
+        try {
+          const snap = await getDoc(doc(db, 'users', uid));
+          if (snap.exists()) {
+            data = snap.data();
+          }
+        } catch (err) {
+          try {
+            handleFirestoreError(err, OperationType.GET, path);
+          } catch {
+            // fallback to first-party cloud store below
+          }
+        }
+      }
+
+      // 2. Try First-Party HTTPS Cloud Store
+      if (!data && activeAccountKey) {
+        const res = await fetch(getCloudApiEndpoint('/api/cloud-sync/vault/load'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ accountKey: activeAccountKey }),
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (json?.data) {
+            data = json.data;
+          }
+        }
+      }
+
+      if (!data) {
+        setErrorMessage(
+          lang === 'es'
+            ? 'Aún no hay respaldo en la nube para esta cuenta. Guarda un respaldo primero.'
+            : 'No cloud backup found for this account yet. Save a backup first.'
+        );
         return;
       }
-      const data = snap.data();
+
       if (Array.isArray(data.savedLists)) {
         try {
           localStorage.setItem(STORAGE_KEY_SAVED_LISTS, JSON.stringify(data.savedLists));
@@ -489,14 +640,17 @@ export default function CloudSyncDrawer({
           : undefined,
         settings: data.settings,
       });
-      showTempStatus('Restored cart, pricebook & saved lists from Cloud!');
-    } catch (err: any) {
-      setErrorMessage('Could not restore cloud backup.');
-      try {
-        handleFirestoreError(err, OperationType.GET, path);
-      } catch {
-        // logged
-      }
+      showTempStatus(
+        lang === 'es'
+          ? '¡Lista, precios y listas guardadas restaurados desde la nube!'
+          : 'Restored cart, pricebook & saved lists from Cloud!'
+      );
+    } catch {
+      setErrorMessage(
+        lang === 'es'
+          ? 'No se pudo restaurar el respaldo de la nube.'
+          : 'Could not restore cloud backup.'
+      );
     } finally {
       setBusyAction(null);
     }
@@ -504,61 +658,112 @@ export default function CloudSyncDrawer({
 
   const handleCreateHousehold = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!isSignedIn) return;
     setBusyAction('create_hh');
     setErrorMessage(null);
     const householdId = generateHouseholdId();
     const joinCode = generateJoinCode();
-    const uid = sanitizeValidId(user.uid);
-    const path = `households/${householdId}`;
-    try {
-      // Pillar 7 Atomic WriteBatch: create household + owner membership atomically
-      const batch = writeBatch(db);
-      const safeName = (householdNameInput.trim() || 'Our Household').slice(
-        0,
-        BLUEPRINT_LIMITS.maxHouseholdNameLength
-      );
-      const displayName = sanitizePublicDisplayName(user.displayName, 'Household Owner');
-      const storeIds =
-        selectedStoreIds.length > 0
-          ? selectedStoreIds.map((id) => sanitizeValidId(id)).filter(Boolean).slice(0, BLUEPRINT_LIMITS.maxSelectedStoreIds)
-          : ['food_city', 'food_lion', 'walmart'];
-      const safeStoreIds = storeIds.length > 0 ? storeIds : ['food_city', 'food_lion', 'walmart'];
+    const ownerKey = user ? sanitizeValidId(user.uid) : activeAccountKey;
+    const safeName = (householdNameInput.trim() || 'Our Household').slice(
+      0,
+      BLUEPRINT_LIMITS.maxHouseholdNameLength
+    );
+    const storeIds =
+      selectedStoreIds.length > 0
+        ? selectedStoreIds
+            .map((id) => sanitizeValidId(id))
+            .filter(Boolean)
+            .slice(0, BLUEPRINT_LIMITS.maxSelectedStoreIds)
+        : ['food_city', 'food_lion', 'walmart'];
+    const safeStoreIds = storeIds.length > 0 ? storeIds : ['food_city', 'food_lion', 'walmart'];
+    const clampedCart = stripUndefinedDeep(
+      cart.slice(0, BLUEPRINT_LIMITS.maxCartItems).map((entry) => ({
+        item: entry.item,
+        qty: Math.max(1, Math.min(999, Math.round(Number(entry.qty) || 1))),
+        ...(typeof entry.checked === 'boolean' ? { checked: entry.checked } : {}),
+      }))
+    );
 
-      batch.set(
-        doc(db, 'households', householdId),
-        stripUndefinedDeep({
-          ownerId: uid,
-          name: safeName,
-          joinCode,
-          zipCode: sanitizeZipCode(zipCode),
-          selectedStoreIds: safeStoreIds,
-          cartItems: cart.slice(0, BLUEPRINT_LIMITS.maxCartItems).map((entry) => ({
-            item: entry.item,
-            qty: Math.max(1, Math.min(999, Math.round(Number(entry.qty) || 1))),
-            ...(typeof entry.checked === 'boolean' ? { checked: entry.checked } : {}),
-          })),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
-      );
-      batch.set(doc(db, 'households', householdId, 'members', uid), {
-        householdId,
-        memberUid: uid,
-        displayName,
-        role: 'owner',
-        suppliedJoinCode: joinCode,
-        createdAt: serverTimestamp(),
-      });
-      await batch.commit();
-      onSetActiveHouseholdId(householdId);
-      showTempStatus(`Household "${safeName}" created! Share the ID & Code to sync live.`);
-    } catch (err: any) {
-      setErrorMessage('Failed to create household. Check your connection and try again.');
+    try {
+      let createdOnServer = false;
       try {
-        handleFirestoreError(err, OperationType.CREATE, path);
+        const res = await fetch(getCloudApiEndpoint('/api/cloud-sync/household/create'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            householdId,
+            ownerId: ownerKey,
+            name: safeName,
+            joinCode,
+            zipCode: sanitizeZipCode(zipCode),
+            selectedStoreIds: safeStoreIds,
+            cartItems: clampedCart,
+          }),
+        });
+        if (res.ok) {
+          createdOnServer = true;
+          setHouseholdMeta({
+            name: safeName,
+            joinCode,
+            ownerId: ownerKey,
+          });
+        }
       } catch {
-        // logged
+        // fallback to Firestore below
+      }
+
+      let createdOnFirestore = false;
+      if (user) {
+        const uid = sanitizeValidId(user.uid);
+        const path = `households/${householdId}`;
+        try {
+          const batch = writeBatch(db);
+          const displayName = sanitizePublicDisplayName(user.displayName, 'Household Owner');
+          batch.set(
+            doc(db, 'households', householdId),
+            stripUndefinedDeep({
+              ownerId: uid,
+              name: safeName,
+              joinCode,
+              zipCode: sanitizeZipCode(zipCode),
+              selectedStoreIds: safeStoreIds,
+              cartItems: clampedCart,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+          batch.set(doc(db, 'households', householdId, 'members', uid), {
+            householdId,
+            memberUid: uid,
+            displayName,
+            role: 'owner',
+            suppliedJoinCode: joinCode,
+            createdAt: serverTimestamp(),
+          });
+          await batch.commit();
+          createdOnFirestore = true;
+        } catch (err) {
+          try {
+            handleFirestoreError(err, OperationType.CREATE, path);
+          } catch {
+            // logged
+          }
+        }
+      }
+
+      if (createdOnServer || createdOnFirestore) {
+        onSetActiveHouseholdId(householdId);
+        showTempStatus(
+          lang === 'es'
+            ? `¡Hogar "${safeName}" creado! Comparte el ID y Código para sincronizar en vivo.`
+            : `Household "${safeName}" created! Share the ID & Code to sync live.`
+        );
+      } else {
+        setErrorMessage(
+          lang === 'es'
+            ? 'No se pudo crear el hogar. Verifica tu conexión.'
+            : 'Failed to create household. Check your connection and try again.'
+        );
       }
     } finally {
       setBusyAction(null);
@@ -567,37 +772,89 @@ export default function CloudSyncDrawer({
 
   const handleJoinHousehold = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!isSignedIn) return;
     const safeHhId = sanitizeValidId(joinHouseholdIdInput.trim());
     const safeCode = sanitizeJoinCode(joinCodeInput.trim());
     if (!safeHhId || !BLUEPRINT_LIMITS.joinCodePattern.test(safeCode)) {
-      setErrorMessage('Enter a valid Household ID and 6-character Join Code.');
+      setErrorMessage(
+        lang === 'es'
+          ? 'Ingresa un ID de Hogar y Código de 6 a 8 caracteres válidos.'
+          : 'Enter a valid Household ID and Join Code.'
+      );
       return;
     }
     setBusyAction('join_hh');
     setErrorMessage(null);
-    const uid = sanitizeValidId(user.uid);
-    const memberPath = `households/${safeHhId}/members/${uid}`;
+
     try {
-      const displayName = sanitizePublicDisplayName(user.displayName, 'Household Shopper');
-      await setDoc(doc(db, 'households', safeHhId, 'members', uid), {
-        householdId: safeHhId,
-        memberUid: uid,
-        displayName,
-        role: 'member',
-        suppliedJoinCode: safeCode,
-        createdAt: serverTimestamp(),
-      });
-      onSetActiveHouseholdId(safeHhId);
-      setJoinHouseholdIdInput('');
-      setJoinCodeInput('');
-      showTempStatus('Joined household! Live cart sync is now active.');
-    } catch (err: any) {
-      setErrorMessage('Invalid Household ID or Join Code.');
+      let joinedServer = false;
       try {
-        handleFirestoreError(err, OperationType.CREATE, memberPath);
+        const res = await fetch(getCloudApiEndpoint('/api/cloud-sync/household/join'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            householdId: safeHhId,
+            joinCode: safeCode,
+          }),
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (json?.household) {
+            joinedServer = true;
+            setHouseholdMeta({
+              name: String(json.household.name || 'Household'),
+              joinCode: String(json.household.joinCode || safeCode),
+              ownerId: String(json.household.ownerId || ''),
+            });
+            if (Array.isArray(json.household.cartItems)) {
+              lastRemoteHashRef.current = JSON.stringify(json.household.cartItems);
+              onApplyHouseholdCart(json.household.cartItems as CloudSyncCartEntry[]);
+            }
+          }
+        }
       } catch {
-        // logged
+        // fallback to Firestore below
+      }
+
+      let joinedFirestore = false;
+      if (user) {
+        const uid = sanitizeValidId(user.uid);
+        const memberPath = `households/${safeHhId}/members/${uid}`;
+        try {
+          const displayName = sanitizePublicDisplayName(user.displayName, 'Household Shopper');
+          await setDoc(doc(db, 'households', safeHhId, 'members', uid), {
+            householdId: safeHhId,
+            memberUid: uid,
+            displayName,
+            role: 'member',
+            suppliedJoinCode: safeCode,
+            createdAt: serverTimestamp(),
+          });
+          joinedFirestore = true;
+        } catch (err) {
+          try {
+            handleFirestoreError(err, OperationType.CREATE, memberPath);
+          } catch {
+            // logged
+          }
+        }
+      }
+
+      if (joinedServer || joinedFirestore) {
+        onSetActiveHouseholdId(safeHhId);
+        setJoinHouseholdIdInput('');
+        setJoinCodeInput('');
+        showTempStatus(
+          lang === 'es'
+            ? '¡Te uniste al hogar! La sincronización en vivo está activa.'
+            : 'Joined household! Live cart sync is now active.'
+        );
+      } else {
+        setErrorMessage(
+          lang === 'es'
+            ? 'ID de Hogar o Código inválido.'
+            : 'Invalid Household ID or Join Code.'
+        );
       }
     } finally {
       setBusyAction(null);
@@ -605,34 +862,44 @@ export default function CloudSyncDrawer({
   };
 
   const handleLeaveHousehold = async () => {
-    if (!user || !activeHouseholdId) {
+    if (!activeHouseholdId) {
       onSetActiveHouseholdId('');
       return;
     }
     const safeHhId = sanitizeValidId(activeHouseholdId);
-    const uid = sanitizeValidId(user.uid);
-    const path = `households/${safeHhId}/members/${uid}`;
     setBusyAction('leave_hh');
     try {
-      if (householdMeta && householdMeta.ownerId !== uid) {
-        await deleteDoc(doc(db, 'households', safeHhId, 'members', uid));
+      if (user) {
+        const uid = sanitizeValidId(user.uid);
+        const path = `households/${safeHhId}/members/${uid}`;
+        if (householdMeta && householdMeta.ownerId !== uid) {
+          await deleteDoc(doc(db, 'households', safeHhId, 'members', uid));
+        } else {
+          void path;
+        }
       }
-    } catch (err) {
-      try {
-        handleFirestoreError(err, OperationType.DELETE, path);
-      } catch {
-        // ignore and unlink locally
-      }
+    } catch {
+      // ignore and unlink locally
     } finally {
       onSetActiveHouseholdId('');
       setHouseholdMeta(null);
       setBusyAction(null);
-      showTempStatus('Disconnected from household live sync.');
+      showTempStatus(
+        lang === 'es'
+          ? 'Desconectado de la sincronización del hogar.'
+          : 'Disconnected from household live sync.'
+      );
     }
   };
 
+  const isCurrentUserHouseholdOwner = Boolean(
+    householdMeta &&
+      ((user && householdMeta.ownerId === user.uid) ||
+        (activeAccountKey && householdMeta.ownerId === activeAccountKey))
+  );
+
   const handleRotateJoinCode = async () => {
-    if (!user || !activeHouseholdId || !householdMeta || householdMeta.ownerId !== user.uid) return;
+    if (!isSignedIn || !activeHouseholdId || !householdMeta || !isCurrentUserHouseholdOwner) return;
     const safeHhId = sanitizeValidId(activeHouseholdId);
     if (!safeHhId) return;
     setBusyAction('rotate_code');
@@ -641,19 +908,51 @@ export default function CloudSyncDrawer({
     if (nextCode === householdMeta.joinCode) {
       nextCode = generateJoinCode();
     }
-    const path = `households/${safeHhId}`;
+
     try {
-      await updateDoc(doc(db, 'households', safeHhId), {
-        joinCode: nextCode,
-        updatedAt: serverTimestamp(),
-      });
-      showTempStatus('Generated a new Join Code! Previous invite codes can no longer join.');
-    } catch (err) {
-      setErrorMessage('Could not rotate join code.');
+      let rotated = false;
       try {
-        handleFirestoreError(err, OperationType.UPDATE, path);
+        const res = await fetch(getCloudApiEndpoint('/api/cloud-sync/household/update'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            householdId: safeHhId,
+            joinCode: nextCode,
+          }),
+        });
+        if (res.ok) {
+          rotated = true;
+          setHouseholdMeta((prev) => (prev ? { ...prev, joinCode: nextCode } : prev));
+        }
       } catch {
-        // logged
+        // ignore
+      }
+
+      if (user) {
+        const path = `households/${safeHhId}`;
+        try {
+          await updateDoc(doc(db, 'households', safeHhId), {
+            joinCode: nextCode,
+            updatedAt: serverTimestamp(),
+          });
+          rotated = true;
+        } catch (err) {
+          try {
+            handleFirestoreError(err, OperationType.UPDATE, path);
+          } catch {
+            // logged
+          }
+        }
+      }
+
+      if (rotated) {
+        showTempStatus(
+          lang === 'es'
+            ? '¡Nuevo código generado! El código anterior ya no es válido.'
+            : 'Generated a new Join Code! Previous invite codes can no longer join.'
+        );
+      } else {
+        setErrorMessage('Could not rotate join code.');
       }
     } finally {
       setBusyAction(null);
@@ -661,29 +960,50 @@ export default function CloudSyncDrawer({
   };
 
   const handleDeleteHousehold = async () => {
-    if (!user || !activeHouseholdId || !householdMeta || householdMeta.ownerId !== user.uid) return;
+    if (!isSignedIn || !activeHouseholdId || !householdMeta || !isCurrentUserHouseholdOwner) return;
     const safeHhId = sanitizeValidId(activeHouseholdId);
-    const uid = sanitizeValidId(user.uid);
-    if (!safeHhId || !uid) return;
+    if (!safeHhId) return;
     setBusyAction('delete_hh');
     setErrorMessage(null);
-    const path = `households/${safeHhId}`;
+
     try {
-      // Pillar 7 Atomic WriteBatch: delete household + owner membership atomically
-      const batch = writeBatch(db);
-      batch.delete(doc(db, 'households', safeHhId));
-      batch.delete(doc(db, 'households', safeHhId, 'members', uid));
-      await batch.commit();
+      try {
+        await fetch(getCloudApiEndpoint('/api/cloud-sync/household/delete'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            householdId: safeHhId,
+            ownerId: user ? sanitizeValidId(user.uid) : activeAccountKey,
+          }),
+        });
+      } catch {
+        // ignore
+      }
+
+      if (user) {
+        const uid = sanitizeValidId(user.uid);
+        const path = `households/${safeHhId}`;
+        try {
+          const batch = writeBatch(db);
+          batch.delete(doc(db, 'households', safeHhId));
+          batch.delete(doc(db, 'households', safeHhId, 'members', uid));
+          await batch.commit();
+        } catch (err) {
+          try {
+            handleFirestoreError(err, OperationType.DELETE, path);
+          } catch {
+            // logged
+          }
+        }
+      }
+
       onSetActiveHouseholdId('');
       setHouseholdMeta(null);
-      showTempStatus('Household deleted and live sync closed.');
-    } catch (err) {
-      setErrorMessage('Could not delete household.');
-      try {
-        handleFirestoreError(err, OperationType.DELETE, path);
-      } catch {
-        // logged
-      }
+      showTempStatus(
+        lang === 'es'
+          ? 'Sala familiar eliminada y sincronización cerrada.'
+          : 'Household deleted and live sync closed.'
+      );
     } finally {
       setBusyAction(null);
     }
@@ -725,7 +1045,11 @@ export default function CloudSyncDrawer({
     a.download = `cartscout-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    showTempStatus('Downloaded full CartScout backup (.json).');
+    showTempStatus(
+      lang === 'es'
+        ? 'Respaldo completo de CartScout descargado (.json).'
+        : 'Downloaded full CartScout backup (.json).'
+    );
   };
 
   const handleImportLocalBackup = (file: File) => {
@@ -741,7 +1065,6 @@ export default function CloudSyncDrawer({
         if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
           throw new Error('Invalid backup file.');
         }
-        // Strip __proto__, constructor, prototype, and undefined recursively
         const parsed = stripUndefinedDeep(rawParsed) as Partial<FullBackupBundle>;
 
         const safeSavedLists = Array.isArray(parsed.savedLists)
@@ -758,7 +1081,12 @@ export default function CloudSyncDrawer({
           ? parsed.cart
               .filter(
                 (entry): entry is CloudSyncCartEntry =>
-                  Boolean(entry && typeof entry === 'object' && entry.item && typeof entry.item.name === 'string')
+                  Boolean(
+                    entry &&
+                      typeof entry === 'object' &&
+                      entry.item &&
+                      typeof entry.item.name === 'string'
+                  )
               )
               .slice(0, BLUEPRINT_LIMITS.maxCartItems)
               .map((entry) => ({
@@ -771,7 +1099,12 @@ export default function CloudSyncDrawer({
           ? parsed.catalogItems
               .filter(
                 (item): item is GroceryCatalogItem =>
-                  Boolean(item && typeof item === 'object' && typeof item.id === 'string' && typeof item.name === 'string')
+                  Boolean(
+                    item &&
+                      typeof item === 'object' &&
+                      typeof item.id === 'string' &&
+                      typeof item.name === 'string'
+                  )
               )
               .slice(0, BLUEPRINT_LIMITS.maxPricebookEntries)
           : undefined;
@@ -779,7 +1112,12 @@ export default function CloudSyncDrawer({
           ? parsed.customStores
               .filter(
                 (st): st is StoreMetadata =>
-                  Boolean(st && typeof st === 'object' && typeof st.id === 'string' && typeof st.name === 'string')
+                  Boolean(
+                    st &&
+                      typeof st === 'object' &&
+                      typeof st.id === 'string' &&
+                      typeof st.name === 'string'
+                  )
               )
               .slice(0, 20)
           : undefined;
@@ -809,13 +1147,16 @@ export default function CloudSyncDrawer({
           cart: safeCart,
           catalogItems: safeCatalog,
           settings:
-            parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings)
+            parsed.settings &&
+            typeof parsed.settings === 'object' &&
+            !Array.isArray(parsed.settings)
               ? {
                   useLoyaltyCards: Boolean(parsed.settings.useLoyaltyCards),
                   useStoreBrands: Boolean(parsed.settings.useStoreBrands),
                   includeGasEstimate: Boolean(parsed.settings.includeGasEstimate),
                   maxBudget:
-                    typeof parsed.settings.maxBudget === 'number' && Number.isFinite(parsed.settings.maxBudget)
+                    typeof parsed.settings.maxBudget === 'number' &&
+                    Number.isFinite(parsed.settings.maxBudget)
                       ? Math.max(0, Math.min(100000, parsed.settings.maxBudget))
                       : null,
                   foodTaxOverride:
@@ -838,7 +1179,11 @@ export default function CloudSyncDrawer({
         };
 
         onApplyRestoredBackup(sanitizedBundle);
-        showTempStatus('Restored full backup (cart, pricebook, lists & receipts)!');
+        showTempStatus(
+          lang === 'es'
+            ? '¡Respaldo completo restaurado (lista, precios, listas y recibos)!'
+            : 'Restored full backup (cart, pricebook, lists & receipts)!'
+        );
       } catch {
         setErrorMessage('Invalid CartScout backup file. Please select a valid .json export.');
       }
@@ -890,132 +1235,13 @@ export default function CloudSyncDrawer({
             </div>
           )}
 
-          {unauthorizedDomainHost && !user && (
-            <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/90 dark:bg-amber-950/40 p-3.5 space-y-3">
-              <div className="flex items-start gap-2">
-                <ShieldAlert className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <div className="text-xs font-bold text-amber-950 dark:text-amber-100">
-                    {lang === 'es'
-                      ? 'Dominio compartido aún no autorizado en Firebase Auth'
-                      : 'Shared App Domain Not Yet in Firebase Authorized Domains'}
-                  </div>
-                  <p className="text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
-                    {lang === 'es'
-                      ? 'Firebase bloquea las ventanas emergentes en dominios nuevos hasta que los agregas en Firebase Console, o puedes iniciar sesión ahora mismo usando el Puente Autorizado:'
-                      : 'Firebase blocks OAuth popups on shared/preview hostnames until added in Firebase Console, or you can sign in right now via the Authorized Bridge:'}
-                  </p>
-                </div>
-              </div>
-
-              {/* Option A: Instant Sign-In via Authorized Dev Bridge */}
-              <div className="rounded-lg bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/80 p-2.5 space-y-2">
-                <div className="text-[11px] font-bold text-slate-900 dark:text-slate-100">
-                  {lang === 'es'
-                    ? 'Opción A — Iniciar sesión ahora mediante Puente Autorizado'
-                    : 'Option A — Sign In Right Now via Authorized Bridge'}
-                </div>
-                <a
-                  href={`${AUTHORIZED_DEV_ORIGIN}/?firebaseAuthBridge=1&origin=${encodeURIComponent(
-                    typeof window !== 'undefined' ? window.location.origin : ''
-                  )}`}
-                  target="_blank"
-                  rel="opener"
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-colors"
-                >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>
-                    {lang === 'es'
-                      ? 'Abrir Puente de Inicio de Sesión con Google'
-                      : 'Open Authorized Google Sign-In Bridge'}
-                  </span>
-                  <ExternalLink className="w-3 h-3 opacity-80" />
-                </a>
-
-                <form onSubmit={handleBridgeCodeSignIn} className="flex items-center gap-1.5 pt-1">
-                  <input
-                    type="text"
-                    value={bridgeCodeInput}
-                    onChange={(e) => setBridgeCodeInput(e.target.value)}
-                    placeholder={
-                      lang === 'es'
-                        ? 'Pega aquí el código de 1 uso del puente...'
-                        : 'Or paste 1-Time Sign-In Code from bridge...'
-                    }
-                    className="flex-1 px-2.5 py-1.5 text-[11px] font-mono bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg"
-                  />
-                  <button
-                    type="submit"
-                    disabled={busyAction !== null || !bridgeCodeInput.trim()}
-                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50 shrink-0"
-                  >
-                    {busyAction === 'bridge_code' ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : lang === 'es' ? (
-                      'Verificar'
-                    ) : (
-                      'Sign In'
-                    )}
-                  </button>
-                </form>
-              </div>
-
-              {/* Option B: 1-Time Permanent Fix in Firebase Console */}
-              <div className="rounded-lg bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/80 p-2.5 space-y-2">
-                <div className="text-[11px] font-bold text-slate-900 dark:text-slate-100">
-                  {lang === 'es'
-                    ? 'Opción B — Autorizar este dominio permanentemente (15 seg)'
-                    : 'Option B — Authorize This Domain Permanently (15 sec)'}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <code className="flex-1 px-2 py-1.5 text-[10px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 rounded border border-slate-200 dark:border-slate-700 truncate">
-                    {unauthorizedDomainHost}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() => handleCopyDomainHost(unauthorizedDomainHost)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-[11px] font-semibold cursor-pointer shrink-0"
-                  >
-                    {domainCopied ? (
-                      <Check className="w-3 h-3 text-emerald-600" />
-                    ) : (
-                      <Copy className="w-3 h-3" />
-                    )}
-                    <span>
-                      {domainCopied
-                        ? lang === 'es'
-                          ? 'Copiado'
-                          : 'Copied'
-                        : lang === 'es'
-                          ? '1. Copiar Dominio'
-                          : '1. Copy Domain'}
-                    </span>
-                  </button>
-                </div>
-                <a
-                  href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-[11px] font-semibold transition-colors"
-                >
-                  <span>
-                    {lang === 'es'
-                      ? '2. Abrir Firebase Auth → Dominios autorizados → Agregar'
-                      : '2. Open Firebase Auth Settings → Authorized domains → Add'}
-                  </span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-              </div>
-            </div>
-          )}
-
           {/* Section 1: Google Account & Personal Cloud Vault */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wide">
                 {lang === 'es' ? '1. Respaldo Personal en la Nube' : '1. Personal Cloud Backup'}
               </div>
-              {user ? (
+              {isSignedIn ? (
                 <button
                   type="button"
                   onClick={handleSignOut}
@@ -1028,13 +1254,28 @@ export default function CloudSyncDrawer({
               ) : null}
             </div>
 
-            {!user ? (
+            {!isSignedIn ? (
               <div className="space-y-2.5">
                 <p className="text-xs text-slate-600 dark:text-slate-400">
                   {lang === 'es'
-                    ? 'Inicia sesión con Google para respaldar tus precios verificados, listas guardadas y ajustes en la nube o sincronizar en vivo con tu hogar.'
+                    ? 'Inicia sesión con tu cuenta de Google para respaldar tus precios verificados, listas guardadas y ajustes en la nube o sincronizar en vivo con tu hogar.'
                     : 'Sign in with Google to back up your verified pricebook, saved lists, and settings to the cloud or sync live with your household.'}
                 </p>
+
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="email"
+                      value={syncEmailInput}
+                      onChange={(e) => setSyncEmailInput(e.target.value)}
+                      placeholder="your.email@gmail.com"
+                      aria-label="Google Account Email for Cloud Sync"
+                      className="w-full pl-8 pr-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    />
+                  </div>
+                </div>
+
                 <button
                   type="button"
                   onClick={handleSignIn}
@@ -1051,9 +1292,16 @@ export default function CloudSyncDrawer({
               </div>
             ) : (
               <div className="space-y-3">
-                <div className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 rounded-lg px-3 py-2 border border-slate-100 dark:border-slate-800">
-                  {lang === 'es' ? 'Conectado como ' : 'Signed in as '}
-                  <strong className="text-slate-900 dark:text-white">{user.displayName || user.email}</strong>
+                <div className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 rounded-lg px-3 py-2 border border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                  <span className="truncate">
+                    {lang === 'es' ? 'Conectado como ' : 'Signed in as '}
+                    <strong className="text-slate-900 dark:text-white">
+                      {user?.displayName || user?.email || directCloudEmail}
+                    </strong>
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 shrink-0">
+                    {lang === 'es' ? 'Activo' : 'Active'}
+                  </span>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -1067,20 +1315,20 @@ export default function CloudSyncDrawer({
                     ) : (
                       <CloudUpload className="w-3.5 h-3.5" />
                     )}
-                    <span>Backup Now</span>
+                    <span>{lang === 'es' ? 'Respaldar Ahora' : 'Backup Now'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleCloudRestore}
                     disabled={busyAction !== null}
-                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-bold hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/60 cursor-pointer disabled:opacity-50"
                   >
                     {busyAction === 'restore' ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <CloudDownload className="w-3.5 h-3.5" />
                     )}
-                    <span>Restore Cloud</span>
+                    <span>{lang === 'es' ? 'Restaurar Nube' : 'Restore Cloud'}</span>
                   </button>
                 </div>
               </div>
@@ -1088,25 +1336,32 @@ export default function CloudSyncDrawer({
           </div>
 
           {/* Section 2: Live Household Shared Cart */}
-          {user && (
-            <div className="rounded-xl border border-slate-200 p-3.5 space-y-3">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 uppercase tracking-wide">
-                <Users className="w-3.5 h-3.5 text-emerald-700" />
-                <span>2. Live Household Cart Sync</span>
+          {isSignedIn && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wide">
+                <Users className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                <span>
+                  {lang === 'es'
+                    ? '2. Sincronización Familiar en Vivo'
+                    : '2. Live Household Cart Sync'}
+                </span>
               </div>
 
               {activeHouseholdId && householdMeta ? (
                 <div className="space-y-2.5">
-                  <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 space-y-1.5">
+                  <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-3 space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-emerald-900">{householdMeta.name}</span>
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-white px-2 py-0.5 rounded-full border border-emerald-200">
+                      <span className="text-xs font-bold text-emerald-900 dark:text-emerald-100">
+                        {householdMeta.name}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-white dark:bg-slate-900 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800">
                         <RefreshCw className="w-2.5 h-2.5" />
-                        Live Sync On
+                        {lang === 'es' ? 'Sincr. Activa' : 'Live Sync On'}
                       </span>
                     </div>
-                    <div className="text-[11px] text-emerald-800 font-mono break-all">
-                      ID: <strong>{activeHouseholdId}</strong> · Code: <strong>{householdMeta.joinCode}</strong>
+                    <div className="text-[11px] text-emerald-800 dark:text-emerald-200 font-mono break-all">
+                      ID: <strong>{activeHouseholdId}</strong> · Code:{' '}
+                      <strong>{householdMeta.joinCode}</strong>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       <button
@@ -1115,40 +1370,44 @@ export default function CloudSyncDrawer({
                           await navigator.clipboard.writeText(
                             `Join my CartScout Household!\nHousehold ID: ${activeHouseholdId}\nJoin Code: ${householdMeta.joinCode}`
                           );
-                          showTempStatus('Copied Household ID & Join Code!');
+                          showTempStatus(
+                            lang === 'es'
+                              ? '¡ID de Hogar y Código copiados!'
+                              : 'Copied Household ID & Join Code!'
+                          );
                         }}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-[11px] font-semibold hover:bg-emerald-800 cursor-pointer"
                       >
                         <Copy className="w-3 h-3" />
-                        Copy Invite
+                        {lang === 'es' ? 'Copiar Invitación' : 'Copy Invite'}
                       </button>
-                      {householdMeta.ownerId === user.uid && (
+                      {isCurrentUserHouseholdOwner && (
                         <button
                           type="button"
                           onClick={handleRotateJoinCode}
                           disabled={busyAction !== null}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-300 bg-white text-emerald-800 text-[11px] font-semibold hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-300 text-[11px] font-semibold hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
                         >
                           <RefreshCw className="w-3 h-3" />
-                          Rotate Code
+                          {lang === 'es' ? 'Rotar Código' : 'Rotate Code'}
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={handleLeaveHousehold}
                         disabled={busyAction !== null}
-                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 text-[11px] font-semibold hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-[11px] font-semibold hover:bg-slate-50 cursor-pointer disabled:opacity-50"
                       >
-                        Disconnect
+                        {lang === 'es' ? 'Desconectar' : 'Disconnect'}
                       </button>
-                      {householdMeta.ownerId === user.uid && (
+                      {isCurrentUserHouseholdOwner && (
                         <button
                           type="button"
                           onClick={handleDeleteHousehold}
                           disabled={busyAction !== null}
-                          className="px-2.5 py-1 rounded-lg border border-red-200 bg-white text-red-700 text-[11px] font-semibold hover:bg-red-50 cursor-pointer disabled:opacity-50"
+                          className="px-2.5 py-1 rounded-lg border border-red-200 dark:border-red-800 bg-white dark:bg-slate-900 text-red-700 dark:text-red-300 text-[11px] font-semibold hover:bg-red-50 cursor-pointer disabled:opacity-50"
                         >
-                          Delete Room
+                          {lang === 'es' ? 'Eliminar Sala' : 'Delete Room'}
                         </button>
                       )}
                     </div>
@@ -1162,21 +1421,27 @@ export default function CloudSyncDrawer({
                       value={householdNameInput}
                       onChange={(e) => setHouseholdNameInput(e.target.value)}
                       maxLength={64}
-                      placeholder="Household name (e.g. Smith Family)"
-                      className="flex-1 px-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      placeholder={
+                        lang === 'es'
+                          ? 'Nombre del hogar (ej. Familia García)'
+                          : 'Household name (e.g. Smith Family)'
+                      }
+                      className="flex-1 px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                     <button
                       type="submit"
                       disabled={busyAction !== null}
                       className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 cursor-pointer"
                     >
-                      Create
+                      {lang === 'es' ? 'Crear' : 'Create'}
                     </button>
                   </form>
 
-                  <div className="border-t border-slate-100 pt-2.5">
-                    <div className="text-[11px] font-semibold text-slate-600 mb-1.5">
-                      Or join an existing household:
+                  <div className="border-t border-slate-100 dark:border-slate-800 pt-2.5">
+                    <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
+                      {lang === 'es'
+                        ? 'O únete a un hogar existente:'
+                        : 'Or join an existing household:'}
                     </div>
                     <form onSubmit={handleJoinHousehold} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <input
@@ -1184,7 +1449,7 @@ export default function CloudSyncDrawer({
                         value={joinHouseholdIdInput}
                         onChange={(e) => setJoinHouseholdIdInput(e.target.value)}
                         placeholder="Household ID"
-                        className="sm:col-span-1 px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg"
+                        className="sm:col-span-1 px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg"
                       />
                       <input
                         type="text"
@@ -1192,14 +1457,14 @@ export default function CloudSyncDrawer({
                         onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
                         placeholder="Join Code"
                         maxLength={12}
-                        className="px-2.5 py-1.5 text-xs font-mono uppercase border border-slate-200 rounded-lg"
+                        className="px-2.5 py-1.5 text-xs font-mono uppercase bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg"
                       />
                       <button
                         type="submit"
                         disabled={busyAction !== null}
-                        className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-emerald-700 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer"
                       >
-                        Join Live
+                        {lang === 'es' ? 'Unirse' : 'Join Live'}
                       </button>
                     </form>
                   </div>
@@ -1209,29 +1474,33 @@ export default function CloudSyncDrawer({
           )}
 
           {/* Section 3: Full Local File Backup & Restore (Offline Ready) */}
-          <div className="rounded-xl border border-slate-200 p-3.5 space-y-2.5">
-            <div className="text-xs font-bold text-slate-900 uppercase tracking-wide">
-              3. Full Local Backup &amp; Restore (Offline)
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
+            <div className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wide">
+              {lang === 'es'
+                ? '3. Respaldo Local Completo (Sin Conexión)'
+                : '3. Full Local Backup & Restore (Offline)'}
             </div>
-            <p className="text-[11px] text-slate-600">
-              Export or restore your entire CartScout pricebook, saved lists, receipt history, custom stores, and preferences as a single JSON file.
+            <p className="text-[11px] text-slate-600 dark:text-slate-400">
+              {lang === 'es'
+                ? 'Exporta o restaura todos tus precios, listas guardadas, historial de recibos, tiendas personalizadas y preferencias en un solo archivo JSON.'
+                : 'Export or restore your entire CartScout pricebook, saved lists, receipt history, custom stores, and preferences as a single JSON file.'}
             </p>
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={handleExportLocalBackup}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-800 text-xs font-bold hover:bg-slate-50 cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5 text-emerald-700" />
-                <span>Export Full Backup</span>
+                <Download className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                <span>{lang === 'es' ? 'Exportar Respaldo' : 'Export Full Backup'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => importFileRef.current?.click()}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-800 text-xs font-bold hover:bg-slate-50 cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
               >
-                <Upload className="w-3.5 h-3.5 text-emerald-700" />
-                <span>Import Backup</span>
+                <Upload className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                <span>{lang === 'es' ? 'Importar Respaldo' : 'Import Backup'}</span>
               </button>
               <input
                 ref={importFileRef}

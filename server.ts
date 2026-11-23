@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
+import fs from 'fs';
 import path from 'path';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
@@ -1652,6 +1653,244 @@ Return strict JSON.`,
     console.error('Barcode Scan Error:', error?.message || error);
     const classified = classifyGeminiError(error);
     return res.status(classified.status).json({ error: classified.message });
+  }
+});
+
+// ============================================================================
+// First-Party Cloud Sync & Household Room Store (Zero-Popup Mobile/APK Fallback)
+// ============================================================================
+interface ServerUserVaultRecord {
+  accountKey: string;
+  displayName: string;
+  zipCode: string;
+  streetAddress: string;
+  activeHouseholdId: string;
+  cartItems: unknown[];
+  savedLists: unknown[];
+  pricebookEntries: unknown[];
+  settings: Record<string, unknown>;
+  updatedAt: string;
+}
+
+interface ServerHouseholdRecord {
+  householdId: string;
+  ownerId: string;
+  name: string;
+  joinCode: string;
+  zipCode: string;
+  selectedStoreIds: string[];
+  cartItems: unknown[];
+  updatedAt: string;
+}
+
+interface ServerCloudStore {
+  vaults: Record<string, ServerUserVaultRecord>;
+  households: Record<string, ServerHouseholdRecord>;
+}
+
+const CLOUD_STORE_PATH = path.join(process.cwd(), '.cartscout-cloud-store.json');
+
+function loadServerCloudStore(): ServerCloudStore {
+  try {
+    if (fs.existsSync(CLOUD_STORE_PATH)) {
+      const raw = fs.readFileSync(CLOUD_STORE_PATH, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return {
+          vaults: parsed.vaults && typeof parsed.vaults === 'object' ? parsed.vaults : {},
+          households:
+            parsed.households && typeof parsed.households === 'object' ? parsed.households : {},
+        };
+      }
+    }
+  } catch {
+    // ignore corrupt or missing file
+  }
+  return { vaults: {}, households: {} };
+}
+
+const serverCloudStore: ServerCloudStore = loadServerCloudStore();
+
+function persistServerCloudStore() {
+  try {
+    fs.writeFileSync(CLOUD_STORE_PATH, JSON.stringify(serverCloudStore, null, 2), 'utf8');
+  } catch {
+    // ignore read-only fs errors; in-memory store still serves requests
+  }
+}
+
+function normalizeAccountKey(raw: unknown): string {
+  const str = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  const cleaned = str.replace(/[^a-z0-9@._+-]/g, '').slice(0, 128);
+  return cleaned;
+}
+
+function normalizeSafeId(raw: unknown): string {
+  const str = typeof raw === 'string' ? raw.trim() : '';
+  return str.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+}
+
+function normalizeJoinCode(raw: unknown): string {
+  const str = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  return str.replace(/[^A-Z0-9]/g, '').slice(0, 12);
+}
+
+app.post('/api/cloud-sync/vault/save', (req, res) => {
+  try {
+    const accountKey = normalizeAccountKey(req.body?.accountKey);
+    if (!accountKey || accountKey.length < 3) {
+      return res.status(400).json({ error: 'Valid account email or sync key required.' });
+    }
+    const payload = req.body?.payload;
+    if (!payload || typeof payload !== 'object') {
+      return res.status(400).json({ error: 'Missing backup payload.' });
+    }
+
+    const record: ServerUserVaultRecord = {
+      accountKey,
+      displayName: String(payload.displayName || accountKey).slice(0, 80),
+      zipCode: String(payload.zipCode || '37919').slice(0, 10),
+      streetAddress: String(payload.streetAddress || '').slice(0, 160),
+      activeHouseholdId: normalizeSafeId(payload.activeHouseholdId),
+      cartItems: Array.isArray(payload.cartItems) ? payload.cartItems.slice(0, 200) : [],
+      savedLists: Array.isArray(payload.savedLists) ? payload.savedLists.slice(0, 50) : [],
+      pricebookEntries: Array.isArray(payload.pricebookEntries)
+        ? payload.pricebookEntries.slice(0, 400)
+        : [],
+      settings:
+        payload.settings && typeof payload.settings === 'object' && !Array.isArray(payload.settings)
+          ? (payload.settings as Record<string, unknown>)
+          : {},
+      updatedAt: new Date().toISOString(),
+    };
+
+    serverCloudStore.vaults[accountKey] = record;
+    persistServerCloudStore();
+    return res.json({ ok: true, updatedAt: record.updatedAt });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Could not save cloud backup.' });
+  }
+});
+
+app.post('/api/cloud-sync/vault/load', (req, res) => {
+  try {
+    const accountKey = normalizeAccountKey(req.body?.accountKey);
+    if (!accountKey || accountKey.length < 3) {
+      return res.status(400).json({ error: 'Valid account email or sync key required.' });
+    }
+    const record = serverCloudStore.vaults[accountKey];
+    if (!record) {
+      return res.status(404).json({ error: 'No cloud backup found for this account yet. Save a backup first.' });
+    }
+    return res.json({ ok: true, data: record });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Could not load cloud backup.' });
+  }
+});
+
+app.post('/api/cloud-sync/household/create', (req, res) => {
+  try {
+    const householdId = normalizeSafeId(req.body?.householdId);
+    const ownerId = normalizeAccountKey(req.body?.ownerId);
+    const joinCode = normalizeJoinCode(req.body?.joinCode);
+    const name = String(req.body?.name || 'Our Household').trim().slice(0, 64) || 'Our Household';
+    const zipCode = String(req.body?.zipCode || '37919').slice(0, 10);
+    const selectedStoreIds = Array.isArray(req.body?.selectedStoreIds)
+      ? req.body.selectedStoreIds.map((s: unknown) => normalizeSafeId(s)).filter(Boolean).slice(0, 10)
+      : ['food_city', 'food_lion', 'walmart'];
+    const cartItems = Array.isArray(req.body?.cartItems) ? req.body.cartItems.slice(0, 200) : [];
+
+    if (!householdId || !ownerId || joinCode.length < 6) {
+      return res.status(400).json({ error: 'Invalid household parameters.' });
+    }
+
+    const record: ServerHouseholdRecord = {
+      householdId,
+      ownerId,
+      name,
+      joinCode,
+      zipCode,
+      selectedStoreIds: selectedStoreIds.length > 0 ? selectedStoreIds : ['food_city', 'food_lion', 'walmart'],
+      cartItems,
+      updatedAt: new Date().toISOString(),
+    };
+
+    serverCloudStore.households[householdId] = record;
+    persistServerCloudStore();
+    return res.json({ ok: true, household: record });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Could not create household.' });
+  }
+});
+
+app.post('/api/cloud-sync/household/join', (req, res) => {
+  try {
+    const householdId = normalizeSafeId(req.body?.householdId);
+    const joinCode = normalizeJoinCode(req.body?.joinCode);
+    const record = serverCloudStore.households[householdId];
+    if (!record || record.joinCode !== joinCode) {
+      return res.status(403).json({ error: 'Invalid Household ID or Join Code.' });
+    }
+    return res.json({ ok: true, household: record });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Could not join household.' });
+  }
+});
+
+app.post('/api/cloud-sync/household/get', (req, res) => {
+  try {
+    const householdId = normalizeSafeId(req.body?.householdId);
+    const record = serverCloudStore.households[householdId];
+    if (!record) {
+      return res.status(404).json({ error: 'Household not found.' });
+    }
+    return res.json({ ok: true, household: record });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Could not fetch household.' });
+  }
+});
+
+app.post('/api/cloud-sync/household/update', (req, res) => {
+  try {
+    const householdId = normalizeSafeId(req.body?.householdId);
+    const record = serverCloudStore.households[householdId];
+    if (!record) {
+      return res.status(404).json({ error: 'Household not found.' });
+    }
+    if (Array.isArray(req.body?.cartItems)) {
+      record.cartItems = req.body.cartItems.slice(0, 200);
+    }
+    if (typeof req.body?.joinCode === 'string') {
+      const nextCode = normalizeJoinCode(req.body.joinCode);
+      if (nextCode.length >= 6) {
+        record.joinCode = nextCode;
+      }
+    }
+    record.updatedAt = new Date().toISOString();
+    serverCloudStore.households[householdId] = record;
+    persistServerCloudStore();
+    return res.json({ ok: true, household: record });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Could not update household.' });
+  }
+});
+
+app.post('/api/cloud-sync/household/delete', (req, res) => {
+  try {
+    const householdId = normalizeSafeId(req.body?.householdId);
+    const ownerId = normalizeAccountKey(req.body?.ownerId);
+    const record = serverCloudStore.households[householdId];
+    if (!record) {
+      return res.json({ ok: true });
+    }
+    if (record.ownerId && ownerId && record.ownerId !== ownerId) {
+      return res.status(403).json({ error: 'Only the household owner can delete the room.' });
+    }
+    delete serverCloudStore.households[householdId];
+    persistServerCloudStore();
+    return res.json({ ok: true });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Could not delete household.' });
   }
 });
 
