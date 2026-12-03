@@ -8,15 +8,16 @@
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities">
 
   <Identity
-    Name="{{PACKAGE_NAME}}"
-    Publisher="{{PUBLISHER}}"
+    Name="AnthonyMartin1979.CartTally"
+    Publisher="CN=7529254D-07F6-4CE4-ACE3-E6495438172C"
     Version="{{VERSION}}"
     ProcessorArchitecture="{{ARCH}}" />
 
   <Properties>
-    <DisplayName>{{DISPLAY_NAME}}</DisplayName>
-<PublisherDisplayName>Anthony Martin 1979</PublisherDisplayName>
+    <DisplayName>CartTally</DisplayName>
+    <PublisherDisplayName>Anthony Martin 1979</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
   </Properties>
 
   <Dependencies>
