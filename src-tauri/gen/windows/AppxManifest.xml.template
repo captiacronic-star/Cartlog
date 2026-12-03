@@ -18,7 +18,6 @@
     <PublisherDisplayName>Anthony Martin 1979</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
-  </Properties>
 
   <Dependencies>
     <TargetDeviceFamily Name="Windows.Desktop"
