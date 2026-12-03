@@ -55,6 +55,9 @@ import {
   TrendingUp,
   Target,
   Languages,
+  ZoomIn,
+  ZoomOut,
+  Zap,
 } from 'lucide-react';
 import {
   GROCERY_CATALOG,
@@ -925,6 +928,13 @@ export default function App() {
   >(null);
   const [cameraStreamError, setCameraStreamError] = useState<string | null>(null);
   const [cameraStreamVersion, setCameraStreamVersion] = useState<number>(0);
+  const [tagCameraZoom, setTagCameraZoom] = useState<number>(1);
+  const [tagHwZoomRange, setTagHwZoomRange] = useState<{ min: number; max: number } | null>(null);
+  const [tagAppliedHwZoom, setTagAppliedHwZoom] = useState<number>(1);
+  const [tagTorchSupported, setTagTorchSupported] = useState<boolean>(false);
+  const [tagTorchOn, setTagTorchOn] = useState<boolean>(false);
+  const tagPinchStartDistRef = useRef<number | null>(null);
+  const tagPinchStartZoomRef = useRef<number>(1);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const shelfNormalizerRef = useRef<HTMLDivElement | null>(null);
@@ -3532,6 +3542,61 @@ export default function App() {
     lookupAndResolveZip(zipInput, false, streetAddressInput);
   };
 
+  const tagDigitalZoomFactor = useMemo(() => {
+    const safeHw = Math.max(1, tagAppliedHwZoom);
+    return Math.max(1, Number((tagCameraZoom / safeHw).toFixed(2)));
+  }, [tagCameraZoom, tagAppliedHwZoom]);
+
+  const getTagZoomScaleClass = (z: number): string => {
+    if (z <= 1.05) return 'scale-100';
+    if (z <= 1.18) return 'scale-[1.15]';
+    if (z <= 1.32) return 'scale-125';
+    if (z <= 1.45) return 'scale-[1.4]';
+    if (z <= 1.62) return 'scale-150';
+    if (z <= 1.85) return 'scale-[1.75]';
+    if (z <= 2.15) return 'scale-[2]';
+    if (z <= 2.4) return 'scale-[2.25]';
+    if (z <= 2.65) return 'scale-[2.5]';
+    if (z <= 2.9) return 'scale-[2.75]';
+    if (z <= 3.25) return 'scale-[3]';
+    if (z <= 3.65) return 'scale-[3.5]';
+    return 'scale-[4]';
+  };
+
+  const applyTagCameraZoom = async (nextZoom: number) => {
+    const clamped = Math.max(1, Math.min(4, Number(nextZoom.toFixed(1))));
+    setTagCameraZoom(clamped);
+    const track = mediaStreamRef.current?.getVideoTracks()?.[0];
+    if (track && tagHwZoomRange) {
+      const targetHw = Math.max(tagHwZoomRange.min, Math.min(tagHwZoomRange.max, clamped));
+      try {
+        await track.applyConstraints({
+          advanced: [{ zoom: targetHw } as any],
+        });
+        setTagAppliedHwZoom(targetHw);
+        return;
+      } catch {
+        // Fallback to digital crop zoom
+      }
+    }
+    setTagAppliedHwZoom(1);
+  };
+
+  const toggleTagCameraTorch = async () => {
+    const next = !tagTorchOn;
+    setTagTorchOn(next);
+    const track = mediaStreamRef.current?.getVideoTracks()?.[0];
+    if (track && tagTorchSupported) {
+      try {
+        await track.applyConstraints({
+          advanced: [{ torch: next } as any],
+        });
+      } catch {
+        // ignore hardware torch error
+      }
+    }
+  };
+
   // Stop active camera stream and wipe video buffer from RAM immediately
   const stopLiveCameraScan = () => {
     if (mediaStreamRef.current) {
@@ -3549,6 +3614,10 @@ export default function App() {
     }
     setActiveCameraTarget(null);
     setCameraStreamError(null);
+    setTagCameraZoom(1);
+    setTagAppliedHwZoom(1);
+    setTagHwZoomRange(null);
+    setTagTorchOn(false);
   };
 
   useEffect(() => {
@@ -3592,6 +3661,9 @@ export default function App() {
     setScanTagError(null);
     setScanTagSuccessNote(null);
     setCameraStreamError(null);
+    setTagCameraZoom(1);
+    setTagAppliedHwZoom(1);
+    setTagTorchOn(false);
 
     // Stop any previous stream first
     if (mediaStreamRef.current) {
@@ -3618,8 +3690,8 @@ export default function App() {
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: 'environment' },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
           },
           audio: false,
         });
@@ -3633,6 +3705,28 @@ export default function App() {
 
       mediaStreamRef.current = stream;
       setCameraStreamVersion((v) => v + 1);
+
+      const track = stream.getVideoTracks()?.[0];
+      if (track && typeof track.getCapabilities === 'function') {
+        try {
+          const caps = track.getCapabilities() as any;
+          if (caps?.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number' && caps.zoom.max > 1) {
+            setTagHwZoomRange({ min: Math.max(1, caps.zoom.min), max: Math.min(8, caps.zoom.max) });
+          } else {
+            setTagHwZoomRange(null);
+          }
+          setTagTorchSupported(Boolean(caps?.torch));
+          if (Array.isArray(caps?.focusMode) && caps.focusMode.includes('continuous')) {
+            await track.applyConstraints({
+              advanced: [{ focusMode: 'continuous' } as any],
+            }).catch(() => {});
+          }
+        } catch {
+          setTagHwZoomRange(null);
+          setTagTorchSupported(false);
+        }
+      }
+
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => {});
@@ -3823,12 +3917,17 @@ export default function App() {
     }
   };
 
-  // Capture live frame from <video>, compress to 800px high-contrast grayscale JPEG, immediately stop camera & wipe RAM
+  // Capture live frame from <video> with active zoom crop, immediately stop camera & wipe RAM
   const handleCaptureLiveVideoFrame = async () => {
     if (!videoRef.current || !activeCameraTarget) return;
     const currentTarget = activeCameraTarget;
     try {
-      const base64Jpeg = compressVideoFrameToGrayscaleBase64(videoRef.current);
+      const base64Jpeg = compressVideoFrameToGrayscaleBase64(videoRef.current, {
+        zoom: tagDigitalZoomFactor,
+        maxDimension: 1280,
+        highContrastGrayscale: false,
+        quality: 0.85,
+      });
       stopLiveCameraScan();
       if (currentTarget.mode === 'slot') {
         scrollToShelfNormalizer();
@@ -9618,7 +9717,7 @@ export default function App() {
           </section>
         )}
 
-        {/* SECTION 3: 1K / 2K / 4K IMAGE STUDIO (gemini-3-pro-image-preview) */}
+        {/* SECTION 3: 1K / 2K / 4K IMAGE STUDIO (gemini-nano-banana-2.1) */}
         {activeSection === 'visualizer' && (
           <ImageStudioModal
             zipCode={zipCode}
@@ -9787,7 +9886,7 @@ export default function App() {
         >
           <div className="w-full h-full sm:h-auto sm:max-w-lg sm:rounded-2xl bg-slate-900 text-white sm:border sm:border-slate-700 flex flex-col justify-between overflow-hidden shadow-2xl">
             {/* Top Camera Header */}
-            <div className="px-4 py-3.5 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-3">
+            <div className="px-4 py-3 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="w-9 h-9 rounded-xl bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center shrink-0">
                   <Camera className="w-4 h-4 text-emerald-400" />
@@ -9804,18 +9903,50 @@ export default function App() {
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={stopLiveCameraScan}
-                aria-label="Close Live Camera"
-                className="w-10 h-10 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopLiveCameraScan();
+                    setStudioSubTab('receipts');
+                    setAutoStartScanner('receipt');
+                    setActiveSection('recipes_receipts');
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl bg-emerald-700/80 hover:bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  title="Switch to full Receipt Scanner"
+                >
+                  <Receipt className="w-3.5 h-3.5" />
+                  <span>Scan Receipt Instead</span>
+                </button>
+
+                {!cameraStreamError && (
+                  <button
+                    type="button"
+                    onClick={() => void toggleTagCameraTorch()}
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1 border cursor-pointer ${
+                      tagTorchOn
+                        ? 'bg-amber-400 text-slate-950 border-amber-300'
+                        : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
+                    }`}
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>{tagTorchOn ? 'On' : 'Light'}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={stopLiveCameraScan}
+                  aria-label="Close Live Camera"
+                  className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {/* Live Rear-Camera Viewfinder Area */}
-            <div className="flex-1 flex flex-col items-center justify-center p-4 bg-black">
+            <div className="flex-1 flex flex-col items-center justify-center p-3 sm:p-4 bg-black gap-3">
               {cameraStreamError ? (
                 <div className="w-full p-5 bg-slate-900 border border-amber-500/40 rounded-2xl text-center space-y-2.5">
                   <Camera className="w-8 h-8 text-amber-400 mx-auto" />
@@ -9827,21 +9958,116 @@ export default function App() {
                   </p>
                 </div>
               ) : (
-                <div className="relative w-full aspect-[4/3] sm:aspect-video max-h-[60vh] rounded-2xl overflow-hidden bg-slate-950 border border-slate-700 flex items-center justify-center">
-                  <video
-                    ref={videoRef}
-                    autoPlay
-                    playsInline
-                    muted
-                    className="w-full h-full object-cover"
-                  />
-                  {/* Alignment Reticle for Shelf Tag */}
-                  <div className="pointer-events-none absolute inset-4 sm:inset-6 border-2 border-dashed border-emerald-400/90 rounded-xl flex items-end justify-center pb-3">
-                    <span className="px-3 py-1 text-[11px] font-semibold bg-black/75 text-emerald-300 rounded-lg">
-                      {t('centerShelfReticle')}
-                    </span>
+                <>
+                  <div
+                    onTouchStart={(e) => {
+                      if (e.touches.length === 2) {
+                        const dx = e.touches[0].clientX - e.touches[1].clientX;
+                        const dy = e.touches[0].clientY - e.touches[1].clientY;
+                        tagPinchStartDistRef.current = Math.hypot(dx, dy);
+                        tagPinchStartZoomRef.current = tagCameraZoom;
+                      }
+                    }}
+                    onTouchMove={(e) => {
+                      if (
+                        e.touches.length === 2 &&
+                        tagPinchStartDistRef.current &&
+                        tagPinchStartDistRef.current > 10
+                      ) {
+                        const dx = e.touches[0].clientX - e.touches[1].clientX;
+                        const dy = e.touches[0].clientY - e.touches[1].clientY;
+                        const dist = Math.hypot(dx, dy);
+                        const ratio = dist / tagPinchStartDistRef.current;
+                        void applyTagCameraZoom(
+                          Math.max(1, Math.min(4, tagPinchStartZoomRef.current * ratio))
+                        );
+                      }
+                    }}
+                    onTouchEnd={() => {
+                      tagPinchStartDistRef.current = null;
+                    }}
+                    className={`relative w-full aspect-[4/3] sm:aspect-video max-h-[54vh] rounded-2xl overflow-hidden bg-slate-950 border flex items-center justify-center select-none ${
+                      tagTorchOn ? 'border-white ring-8 ring-white/90' : 'border-slate-700'
+                    }`}
+                  >
+                    <video
+                      ref={videoRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      className={`w-full h-full object-cover transition-transform duration-100 origin-center ${getTagZoomScaleClass(
+                        tagDigitalZoomFactor
+                      )}`}
+                    />
+                    <div className="pointer-events-none absolute top-3 left-3">
+                      <span className="px-2.5 py-1 text-[11px] font-bold bg-black/80 text-emerald-300 border border-emerald-500/40 rounded-lg font-mono">
+                        {tagCameraZoom.toFixed(1)}x ZOOM
+                      </span>
+                    </div>
+                    {/* Alignment Reticle for Shelf Tag */}
+                    <div className="pointer-events-none absolute inset-4 sm:inset-6 border-2 border-dashed border-emerald-400/90 rounded-xl flex items-end justify-center pb-3">
+                      <span className="px-3 py-1 text-[11px] font-semibold bg-black/75 text-emerald-300 rounded-lg">
+                        {t('centerShelfReticle')}
+                      </span>
+                    </div>
                   </div>
-                </div>
+
+                  {/* Zoom Presets & Slider */}
+                  <div className="w-full p-2.5 bg-slate-900/95 border border-slate-800 rounded-xl space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-300 flex items-center gap-1">
+                        <ZoomIn className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Camera Zoom:</span>
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {[1, 1.5, 2, 3, 4].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => void applyTagCameraZoom(preset)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold transition-colors cursor-pointer ${
+                              Math.abs(tagCameraZoom - preset) < 0.12
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700'
+                            }`}
+                          >
+                            {preset}x
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => void applyTagCameraZoom(tagCameraZoom - 0.25)}
+                        disabled={tagCameraZoom <= 1}
+                        aria-label="Zoom out"
+                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40 cursor-pointer"
+                      >
+                        <ZoomOut className="w-4 h-4" />
+                      </button>
+                      <input
+                        type="range"
+                        min="1"
+                        max="4"
+                        step="0.1"
+                        value={tagCameraZoom}
+                        onChange={(e) => void applyTagCameraZoom(parseFloat(e.target.value) || 1)}
+                        aria-label="Shelf tag camera zoom"
+                        className="flex-1 accent-emerald-500 cursor-pointer h-2 bg-slate-800 rounded-lg"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void applyTagCameraZoom(tagCameraZoom + 0.25)}
+                        disabled={tagCameraZoom >= 4}
+                        aria-label="Zoom in"
+                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40 cursor-pointer"
+                      >
+                        <ZoomIn className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </>
               )}
             </div>
 
@@ -9854,7 +10080,7 @@ export default function App() {
                   className="w-full min-h-[52px] inline-flex items-center justify-center gap-2 py-3 px-4 text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] rounded-xl transition-all cursor-pointer"
                 >
                   <Camera className="w-5 h-5" />
-                  <span>{t('captureShelfTagNow')}</span>
+                  <span>{t('captureShelfTagNow')} ({tagCameraZoom.toFixed(1)}x)</span>
                 </button>
               )}
 

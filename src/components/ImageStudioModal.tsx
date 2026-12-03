@@ -29,6 +29,7 @@ export default function ImageStudioModal({
   const [generatedImage, setGeneratedImage] = useState<{
     url: string;
     size: ImageResolution;
+    model: string;
     prompt: string;
     timestamp: string;
   } | null>(null);
@@ -65,6 +66,7 @@ export default function ImageStudioModal({
       setGeneratedImage({
         url: imageUrl,
         size: data.imageSize || imageSize,
+        model: typeof data.model === 'string' && data.model ? data.model : 'gemini-nano-banana-2.1',
         prompt: prompt.trim(),
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       });
@@ -104,7 +106,7 @@ export default function ImageStudioModal({
               Cart & Meal Visual Studio
             </h2>
             <p className="text-xs text-slate-500 mt-1">
-              Powered by <span className="font-mono text-slate-700">gemini-3-pro-image-preview</span> · Select 1K, 2K, or 4K output resolution.
+              Powered by <span className="font-mono text-slate-700">gemini-nano-banana-2.1</span> · Select 1K, 2K, or 4K output resolution.
             </p>
           </div>
 
@@ -233,7 +235,7 @@ export default function ImageStudioModal({
                       {generatedImage.size}
                     </span>
                     <span className="mx-1.5">·</span>
-                    <span>gemini-3-pro-image-preview</span>
+                    <span>{generatedImage.model}</span>
                     <span className="mx-1.5">·</span>
                     <span>{generatedImage.timestamp}</span>
                   </div>

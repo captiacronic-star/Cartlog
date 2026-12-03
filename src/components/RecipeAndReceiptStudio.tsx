@@ -18,6 +18,13 @@ import {
   Store,
   Clock,
   Users,
+  ZoomIn,
+  ZoomOut,
+  Zap,
+  Maximize2,
+  Minimize2,
+  Focus,
+  RefreshCw,
 } from 'lucide-react';
 import {
   GroceryCatalogItem,
@@ -297,8 +304,21 @@ export default function RecipeAndReceiptStudio({
   // Live Rear Camera Viewfinder State for Recipe or Receipt
   const [cameraMode, setCameraMode] = useState<'recipe' | 'receipt' | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [streamVersion, setStreamVersion] = useState<number>(0);
+  const [zoomLevel, setZoomLevel] = useState<number>(1);
+  const [hwZoomRange, setHwZoomRange] = useState<{ min: number; max: number } | null>(null);
+  const [appliedHwZoom, setAppliedHwZoom] = useState<number>(1);
+  const [torchSupported, setTorchSupported] = useState<boolean>(false);
+  const [torchOn, setTorchOn] = useState<boolean>(false);
+  const [isRefocusing, setIsRefocusing] = useState<boolean>(false);
+  const [tallReceiptFrame, setTallReceiptFrame] = useState<boolean>(true);
+  const [capturedPreviewUrl, setCapturedPreviewUrl] = useState<string | null>(null);
+  const [appendNextReceiptScan, setAppendNextReceiptScan] = useState<boolean>(false);
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const pinchStartDistRef = useRef<number | null>(null);
+  const pinchStartZoomRef = useRef<number>(1);
   const recipeFileInputRef = useRef<HTMLInputElement | null>(null);
   const receiptFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -342,6 +362,100 @@ export default function RecipeAndReceiptStudio({
     useState<GroceryCategoryType>('Pantry');
   const [ledgerStoreFilter, setLedgerStoreFilter] = useState<string>('all');
 
+  const digitalZoomFactor = useMemo(() => {
+    const safeHw = Math.max(1, appliedHwZoom);
+    return Math.max(1, Number((zoomLevel / safeHw).toFixed(2)));
+  }, [zoomLevel, appliedHwZoom]);
+
+  const getDigitalZoomScaleClass = (z: number): string => {
+    if (z <= 1.05) return 'scale-100';
+    if (z <= 1.18) return 'scale-[1.15]';
+    if (z <= 1.32) return 'scale-125';
+    if (z <= 1.45) return 'scale-[1.4]';
+    if (z <= 1.62) return 'scale-150';
+    if (z <= 1.85) return 'scale-[1.75]';
+    if (z <= 2.15) return 'scale-[2]';
+    if (z <= 2.4) return 'scale-[2.25]';
+    if (z <= 2.65) return 'scale-[2.5]';
+    if (z <= 2.9) return 'scale-[2.75]';
+    if (z <= 3.25) return 'scale-[3]';
+    if (z <= 3.65) return 'scale-[3.5]';
+    return 'scale-[4]';
+  };
+
+  const applyCameraZoom = async (nextZoom: number) => {
+    const clamped = Math.max(1, Math.min(4, Number(nextZoom.toFixed(1))));
+    setZoomLevel(clamped);
+
+    const track = streamRef.current?.getVideoTracks()?.[0];
+    if (track && hwZoomRange) {
+      const targetHw = Math.max(hwZoomRange.min, Math.min(hwZoomRange.max, clamped));
+      try {
+        await track.applyConstraints({
+          advanced: [{ zoom: targetHw } as any],
+        });
+        setAppliedHwZoom(targetHw);
+        return;
+      } catch {
+        // Fallback to pure digital crop zoom if hardware constraint rejected
+      }
+    }
+    setAppliedHwZoom(1);
+  };
+
+  const toggleTorch = async () => {
+    const next = !torchOn;
+    setTorchOn(next);
+    const track = streamRef.current?.getVideoTracks()?.[0];
+    if (track && torchSupported) {
+      try {
+        await track.applyConstraints({
+          advanced: [{ torch: next } as any],
+        });
+      } catch {
+        // Keep studio light border fallback active even if hardware torch fails
+      }
+    }
+  };
+
+  const triggerCameraRefocus = async () => {
+    setIsRefocusing(true);
+    setTimeout(() => setIsRefocusing(false), 750);
+    const track = streamRef.current?.getVideoTracks()?.[0];
+    if (!track) return;
+    try {
+      await track.applyConstraints({
+        advanced: [{ focusMode: 'continuous' } as any],
+      });
+    } catch {
+      // ignore if focusMode constraint unsupported on this browser
+    }
+  };
+
+  const handleTouchStartPinch = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchStartDistRef.current = Math.hypot(dx, dy);
+      pinchStartZoomRef.current = zoomLevel;
+    }
+  };
+
+  const handleTouchMovePinch = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2 && pinchStartDistRef.current && pinchStartDistRef.current > 10) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      const ratio = dist / pinchStartDistRef.current;
+      const nextZoom = Math.max(1, Math.min(4, pinchStartZoomRef.current * ratio));
+      void applyCameraZoom(nextZoom);
+    }
+  };
+
+  const handleTouchEndPinch = () => {
+    pinchStartDistRef.current = null;
+  };
+
   const stopCamera = () => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => {
@@ -358,6 +472,10 @@ export default function RecipeAndReceiptStudio({
     }
     setCameraMode(null);
     setCameraError(null);
+    setTorchOn(false);
+    setZoomLevel(1);
+    setAppliedHwZoom(1);
+    setHwZoomRange(null);
   };
 
   useEffect(() => {
@@ -366,10 +484,25 @@ export default function RecipeAndReceiptStudio({
     };
   }, []);
 
-  const startLiveCamera = async (mode: 'recipe' | 'receipt') => {
+  // Reliably bind active MediaStream to <video> element whenever cameraMode or streamVersion updates
+  useEffect(() => {
+    if (!cameraMode || !streamRef.current || !videoRef.current) return;
+    if (videoRef.current.srcObject !== streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+    }
+    videoRef.current.play().catch(() => {});
+  }, [cameraMode, streamVersion]);
+
+  const startLiveCamera = async (mode: 'recipe' | 'receipt', appendToLast = false) => {
     setActiveSubTab(mode === 'recipe' ? 'recipes' : 'receipts');
     setStatusBanner(null);
     setCameraError(null);
+    setCapturedPreviewUrl(null);
+    setAppendNextReceiptScan(appendToLast);
+    setTallReceiptFrame(mode === 'receipt');
+    setZoomLevel(1);
+    setAppliedHwZoom(1);
+    setTorchOn(false);
 
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
@@ -384,7 +517,7 @@ export default function RecipeAndReceiptStudio({
       typeof navigator.mediaDevices.getUserMedia !== 'function'
     ) {
       setCameraError(
-        'Live camera stream unavailable in this browser—use "Take / Upload Photo" or paste text below.'
+        'Live camera stream unavailable in this browser—use "Upload / Take Photo File" or paste text below.'
       );
       return;
     }
@@ -395,8 +528,8 @@ export default function RecipeAndReceiptStudio({
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: 'environment' },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
           },
           audio: false,
         });
@@ -408,20 +541,43 @@ export default function RecipeAndReceiptStudio({
       }
 
       streamRef.current = stream;
+      setStreamVersion((v) => v + 1);
+
+      const track = stream.getVideoTracks()?.[0];
+      if (track && typeof track.getCapabilities === 'function') {
+        try {
+          const caps = track.getCapabilities() as any;
+          if (caps?.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number' && caps.zoom.max > 1) {
+            setHwZoomRange({ min: Math.max(1, caps.zoom.min), max: Math.min(8, caps.zoom.max) });
+          } else {
+            setHwZoomRange(null);
+          }
+          setTorchSupported(Boolean(caps?.torch));
+          if (Array.isArray(caps?.focusMode) && caps.focusMode.includes('continuous')) {
+            await track.applyConstraints({
+              advanced: [{ focusMode: 'continuous' } as any],
+            }).catch(() => {});
+          }
+        } catch {
+          setHwZoomRange(null);
+          setTorchSupported(false);
+        }
+      }
+
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => {});
       }
     } catch {
       setCameraError(
-        'Camera permission blocked or unavailable—use "Take / Upload Photo" or paste text below.'
+        'Camera permission blocked or unavailable—use "Upload / Take Photo File" or paste text below.'
       );
     }
   };
 
   useEffect(() => {
     if (autoStartScanner) {
-      startLiveCamera(autoStartScanner);
+      void startLiveCamera(autoStartScanner);
       if (onClearAutoStartScanner) {
         onClearAutoStartScanner();
       }
@@ -460,7 +616,7 @@ export default function RecipeAndReceiptStudio({
           type: 'warning',
           text:
             result.error ||
-            'Could not read recipe clearly—try pasting the recipe text below.',
+            'Could not read recipe clearly—use 1.5x–3x camera zoom or paste the recipe text below.',
         });
         setShowRecipeTextForm(true);
         return;
@@ -478,6 +634,8 @@ export default function RecipeAndReceiptStudio({
 
       setRecipes((prev) => [newRecipe, ...prev]);
       setShowRecipeTextForm(false);
+      setCapturedPreviewUrl(null);
+      stopCamera();
       setStatusBanner({
         type: 'success',
         text: `Scanned "${newRecipe.title}" (${newRecipe.ingredients.length} ingredients) into your Recipe Manager! Click "1-Click Add All to List" to shop it.`,
@@ -501,7 +659,7 @@ export default function RecipeAndReceiptStudio({
       }
     }
     if (lower.includes('walmart') || lower.includes('wm supercenter')) return 'walmart';
-    if (lower.includes('food city') || lower.includes('kvat')) return 'food_city';
+    if (lower.includes('food city') || lower.includes('kvat') || lower.includes('talktofoodcity')) return 'food_city';
     if (lower.includes('food lion')) return 'food_lion';
     return receiptTargetStore;
   };
@@ -523,7 +681,7 @@ export default function RecipeAndReceiptStudio({
           type: 'warning',
           text:
             result.error ||
-            'Receipt unclear—paste receipt lines or log item prices manually below.',
+            'Receipt unclear—use 1.5x–3x camera zoom on the item & price lines or paste receipt lines below.',
         });
         setShowReceiptTextForm(true);
         return;
@@ -577,18 +735,40 @@ export default function RecipeAndReceiptStudio({
       const tax = fromCents(taxCents);
       const total = fromCents(totalCents);
 
-      const newReceipt: SavedReceiptRecord = {
-        id: `receipt-${Date.now()}`,
-        storeId: resolvedStoreId,
-        storeLabel: result.data.storeName || storeMeta.name,
-        receiptDate: result.data.receiptDate || new Date().toISOString().slice(0, 10),
-        subtotal: sub,
-        tax,
-        total,
-        items: trackedItems,
-      };
-
-      setReceipts((prev) => [newReceipt, ...prev]);
+      if (appendNextReceiptScan && receipts.length > 0) {
+        setReceipts((prev) => {
+          if (prev.length === 0) return prev;
+          const latest = prev[0];
+          const combinedItems = [...latest.items, ...trackedItems];
+          const combinedSubCents = combinedItems.reduce(
+            (s, i) => s + calcLineTotalCents(i.pricePaid, i.quantity),
+            0
+          );
+          const nextTaxCents = taxCents > 0 ? taxCents : toCents(latest.tax);
+          const nextTotalCents =
+            totalCents > combinedSubCents ? totalCents : combinedSubCents + nextTaxCents;
+          const updatedLatest: SavedReceiptRecord = {
+            ...latest,
+            subtotal: fromCents(combinedSubCents),
+            tax: fromCents(nextTaxCents),
+            total: fromCents(nextTotalCents),
+            items: combinedItems,
+          };
+          return [updatedLatest, ...prev.slice(1)];
+        });
+      } else {
+        const newReceipt: SavedReceiptRecord = {
+          id: `receipt-${Date.now()}`,
+          storeId: resolvedStoreId,
+          storeLabel: result.data.storeName || storeMeta.name,
+          receiptDate: result.data.receiptDate || new Date().toISOString().slice(0, 10),
+          subtotal: sub,
+          tax,
+          total,
+          items: trackedItems,
+        };
+        setReceipts((prev) => [newReceipt, ...prev]);
+      }
 
       // Automatically sync scanned receipt prices to the store's catalog & active grocery list
       onSyncReceiptPricesToStore(
@@ -598,9 +778,12 @@ export default function RecipeAndReceiptStudio({
       );
 
       setShowReceiptTextForm(false);
+      setCapturedPreviewUrl(null);
+      setAppendNextReceiptScan(false);
+      stopCamera();
       setStatusBanner({
         type: 'success',
-        text: `Logged ${trackedItems.length} receipt prices for ${storeMeta.name} and updated live store pricing${
+        text: `Logged ${trackedItems.length} receipt price${trackedItems.length === 1 ? '' : 's'} for ${storeMeta.name} and updated live store pricing${
           autoAddReceiptItemsToCart ? ' + added items to your list' : ''
         }!`,
         showJumpToList: true,
@@ -614,8 +797,13 @@ export default function RecipeAndReceiptStudio({
     if (!videoRef.current || !cameraMode) return;
     const currentMode = cameraMode;
     try {
-      const base64Jpeg = compressVideoFrameToGrayscaleBase64(videoRef.current);
-      stopCamera();
+      const base64Jpeg = compressVideoFrameToGrayscaleBase64(videoRef.current, {
+        zoom: digitalZoomFactor,
+        maxDimension: 1600,
+        highContrastGrayscale: false,
+        quality: 0.86,
+      });
+      setCapturedPreviewUrl(base64Jpeg);
       if (currentMode === 'recipe') {
         await processScannedRecipe({ imageBase64: base64Jpeg });
       } else {
@@ -637,9 +825,13 @@ export default function RecipeAndReceiptStudio({
     const file = e.target.files?.[0];
     const inputEl = e.target;
     if (!file) return;
-    stopCamera();
     try {
-      const base64Jpeg = await compressImageToGrayscaleBase64(file, inputEl);
+      const base64Jpeg = await compressImageToGrayscaleBase64(file, inputEl, {
+        maxDimension: 1600,
+        highContrastGrayscale: false,
+        quality: 0.86,
+      });
+      setCapturedPreviewUrl(base64Jpeg);
       if (mode === 'recipe') {
         await processScannedRecipe({ imageBase64: base64Jpeg });
       } else {
@@ -927,25 +1119,75 @@ export default function RecipeAndReceiptStudio({
       )}
 
       {/* Shared In-App Live Rear Camera Viewfinder (when scanning either a Recipe or a Receipt) */}
-      {cameraMode && (
-        <div className="p-5 bg-slate-900 text-white rounded-xl space-y-4 border border-slate-800">
-          <div className="flex items-center justify-between gap-2">
+      {(cameraMode || isScanningReceipt || isScanningRecipe) && (
+        <div className="p-4 sm:p-5 bg-slate-900 text-white rounded-2xl space-y-4 border border-slate-800 shadow-xl">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-bold">
-              <Camera className="w-4 h-4 text-emerald-400" />
+              <Camera className="w-4 h-4 text-emerald-400 shrink-0" />
               <span>
-                {cameraMode === 'recipe'
+                {cameraMode === 'recipe' || isScanningRecipe
                   ? 'Live Recipe Scanner — Point Rear Camera at Cookbook, Card, or Screen'
                   : `Live Receipt Scanner — Point Rear Camera at ${getStoreMeta(receiptTargetStore).name} Receipt`}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={stopCamera}
-              className="text-xs text-slate-300 hover:text-white inline-flex items-center gap-1 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-              <span>Close Camera</span>
-            </button>
+
+            <div className="flex items-center gap-2">
+              {!cameraError && cameraMode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void toggleTorch()}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 border transition-colors cursor-pointer ${
+                      torchOn
+                        ? 'bg-amber-400 text-slate-950 border-amber-300'
+                        : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
+                    }`}
+                    title="Toggle camera flashlight / studio fill light"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>{torchOn ? 'Light ON' : 'Light'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void triggerCameraRefocus()}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 transition-colors cursor-pointer"
+                    title="Tap to refocus lens on receipt text"
+                  >
+                    <Focus className={`w-3.5 h-3.5 ${isRefocusing ? 'text-emerald-400 animate-pulse' : ''}`} />
+                    <span>{isRefocusing ? 'Focusing...' : 'Refocus'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setTallReceiptFrame((v) => !v)}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 transition-colors cursor-pointer"
+                    title="Toggle between tall vertical receipt frame and wide landscape frame"
+                  >
+                    {tallReceiptFrame ? (
+                      <>
+                        <Minimize2 className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Tall Receipt</span>
+                      </>
+                    ) : (
+                      <>
+                        <Maximize2 className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Wide View</span>
+                      </>
+                    )}
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={stopCamera}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+                <span>Close</span>
+              </button>
+            </div>
           </div>
 
           {cameraError ? (
@@ -953,42 +1195,188 @@ export default function RecipeAndReceiptStudio({
               {cameraError}
             </div>
           ) : (
-            <div className="relative rounded-xl overflow-hidden bg-black aspect-video max-h-72 mx-auto flex items-center justify-center border border-slate-700">
-              <video
-                ref={videoRef}
-                autoPlay
-                playsInline
-                muted
-                className="w-full h-full object-cover"
-              />
-              <div className="pointer-events-none absolute inset-4 border-2 border-dashed border-emerald-400/80 rounded-lg flex items-end justify-center pb-2">
-                <span className="px-2.5 py-1 text-[11px] font-semibold bg-black/75 text-emerald-300 rounded">
-                  {cameraMode === 'recipe'
-                    ? 'Frame recipe title & ingredient list inside box'
-                    : 'Frame store receipt items & prices inside box'}
-                </span>
+            <div className="space-y-3">
+              {/* Viewfinder Container with Pinch-to-Zoom & Tap-to-Focus */}
+              <div
+                onTouchStart={handleTouchStartPinch}
+                onTouchMove={handleTouchMovePinch}
+                onTouchEnd={handleTouchEndPinch}
+                onClick={() => void triggerCameraRefocus()}
+                className={`relative rounded-xl overflow-hidden bg-black mx-auto flex items-center justify-center border select-none ${
+                  torchOn
+                    ? 'border-white ring-8 ring-white/90'
+                    : 'border-slate-700'
+                } ${
+                  tallReceiptFrame
+                    ? 'w-full max-w-md min-h-[360px] sm:min-h-[440px] max-h-[65vh]'
+                    : 'w-full aspect-video max-h-80'
+                }`}
+              >
+                {capturedPreviewUrl && (isScanningReceipt || isScanningRecipe) ? (
+                  <img
+                    src={capturedPreviewUrl}
+                    alt="Captured receipt frame being analyzed"
+                    className="w-full h-full object-contain max-h-[60vh]"
+                  />
+                ) : (
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className={`w-full h-full object-cover transition-transform duration-100 origin-center ${getDigitalZoomScaleClass(
+                      digitalZoomFactor
+                    )}`}
+                  />
+                )}
+
+                {/* Live Zoom & Focus Status Badge */}
+                <div className="pointer-events-none absolute top-3 left-3 flex items-center gap-2">
+                  <span className="px-2.5 py-1 text-[11px] font-bold bg-black/80 text-emerald-300 border border-emerald-500/40 rounded-lg font-mono">
+                    {zoomLevel.toFixed(1)}x ZOOM {hwZoomRange ? '(Optical/HW)' : '(Crop)'}
+                  </span>
+                  {isRefocusing && (
+                    <span className="px-2.5 py-1 text-[11px] font-bold bg-emerald-600/90 text-white rounded-lg animate-pulse">
+                      Focusing lens...
+                    </span>
+                  )}
+                </div>
+
+                {/* Scanning Overlay when OCR is in progress */}
+                {(isScanningReceipt || isScanningRecipe) && (
+                  <div className="absolute inset-0 bg-slate-950/75 backdrop-blur-xs flex flex-col items-center justify-center p-6 text-center space-y-3">
+                    <Loader2 className="w-9 h-9 text-emerald-400 animate-spin" />
+                    <div className="text-sm font-bold text-white">
+                      {isScanningReceipt
+                        ? `Extracting ${getStoreMeta(receiptTargetStore).shortName} Receipt Items & Prices...`
+                        : 'Extracting Recipe Title & Ingredients...'}
+                    </div>
+                    <p className="text-xs text-slate-300 max-w-xs">
+                      Decoding abbreviated receipt names, quantities, and unit prices paid...
+                    </p>
+                  </div>
+                )}
+
+                {/* Alignment Box */}
+                {!isScanningReceipt && !isScanningRecipe && (
+                  <div className="pointer-events-none absolute inset-3 sm:inset-4 border-2 border-dashed border-emerald-400/85 rounded-xl flex items-end justify-center pb-2.5">
+                    <span className="px-3 py-1 text-[11px] font-semibold bg-black/80 text-emerald-300 rounded-lg text-center">
+                      {cameraMode === 'recipe'
+                        ? 'Pinch or tap 1.5x–3x Zoom · Frame recipe title & ingredients'
+                        : 'Pinch or tap 1.5x–3x Zoom · Frame receipt item names & dollar prices'}
+                    </span>
+                  </div>
+                )}
               </div>
+
+              {/* Dedicated Camera Zoom Bar (Quick Presets 1x / 1.5x / 2x / 3x / 4x + Smooth Slider) */}
+              {!isScanningReceipt && !isScanningRecipe && (
+                <div className="p-3 bg-slate-800/90 border border-slate-700 rounded-xl space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                      <ZoomIn className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Receipt Camera Zoom (Hold phone 6–10 in back &amp; zoom in for sharp text):</span>
+                    </span>
+
+                    <div className="flex items-center gap-1.5">
+                      {[1, 1.5, 2, 3, 4].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => void applyCameraZoom(preset)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold transition-colors cursor-pointer ${
+                            Math.abs(zoomLevel - preset) < 0.12
+                              ? 'bg-emerald-600 text-white shadow-xs'
+                              : 'bg-slate-900 text-slate-300 hover:bg-slate-700 border border-slate-700'
+                          }`}
+                        >
+                          {preset}x
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => void applyCameraZoom(zoomLevel - 0.25)}
+                      disabled={zoomLevel <= 1}
+                      aria-label="Zoom out"
+                      className="p-2 rounded-lg bg-slate-900 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ZoomOut className="w-4 h-4" />
+                    </button>
+
+                    <input
+                      type="range"
+                      min="1"
+                      max="4"
+                      step="0.1"
+                      value={zoomLevel}
+                      onChange={(e) => void applyCameraZoom(parseFloat(e.target.value) || 1)}
+                      aria-label="Camera zoom level"
+                      className="flex-1 accent-emerald-500 cursor-pointer h-2 bg-slate-900 rounded-lg"
+                    />
+
+                    <button
+                      type="button"
+                      onClick={() => void applyCameraZoom(zoomLevel + 0.25)}
+                      disabled={zoomLevel >= 4}
+                      aria-label="Zoom in"
+                      className="p-2 rounded-lg bg-slate-900 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ZoomIn className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
+          {/* Long Receipt Multi-Section Append Option */}
+          {cameraMode === 'receipt' && receipts.length > 0 && (
+            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer bg-slate-800/70 px-3 py-2 rounded-lg border border-slate-700">
+              <input
+                type="checkbox"
+                checked={appendNextReceiptScan}
+                onChange={(e) => setAppendNextReceiptScan(e.target.checked)}
+                className="rounded border-slate-600 text-emerald-500 focus:ring-emerald-500"
+              />
+              <span>
+                Long receipt? Append scanned items to my most recent receipt ({receipts[0].storeLabel} · {receipts[0].items.length} items)
+              </span>
+            </label>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-3">
-            {!cameraError && (
+            {!cameraError && cameraMode && (
               <button
                 type="button"
-                onClick={handleCaptureCameraFrame}
-                className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors cursor-pointer"
+                disabled={isScanningReceipt || isScanningRecipe}
+                onClick={() => void handleCaptureCameraFrame()}
+                className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 py-3 px-4 text-xs sm:text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 rounded-xl transition-colors cursor-pointer"
               >
-                <Camera className="w-4 h-4" />
-                <span>
-                  {cameraMode === 'recipe'
-                    ? 'Capture Recipe & Extract Ingredients'
-                    : 'Capture Receipt & Track Prices'}
-                </span>
+                {isScanningReceipt || isScanningRecipe ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Scanning Captured Frame...</span>
+                  </>
+                ) : (
+                  <>
+                    <Camera className="w-4 h-4" />
+                    <span>
+                      {cameraMode === 'recipe'
+                        ? `Capture Recipe at ${zoomLevel.toFixed(1)}x & Extract Ingredients`
+                        : `Capture Receipt at ${zoomLevel.toFixed(1)}x & Track Prices`}
+                    </span>
+                  </>
+                )}
               </button>
             )}
 
             <button
               type="button"
+              disabled={isScanningReceipt || isScanningRecipe}
               onClick={() => {
                 if (cameraMode === 'recipe') {
                   recipeFileInputRef.current?.click();
@@ -996,7 +1384,7 @@ export default function RecipeAndReceiptStudio({
                   receiptFileInputRef.current?.click();
                 }
               }}
-              className="inline-flex items-center justify-center gap-1.5 py-2.5 px-4 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors cursor-pointer"
+              className="min-h-[48px] inline-flex items-center justify-center gap-1.5 py-2.5 px-4 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl transition-colors cursor-pointer"
             >
               <span>Upload / Take Photo File</span>
             </button>

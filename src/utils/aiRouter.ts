@@ -39,15 +39,27 @@ const VALID_UNIT_TYPES: ShelfTagUnitType[] = [
   'each',
 ];
 
+export interface ImageCaptureOptions {
+  /** Digital zoom factor (>= 1). Crops the center 1/zoom region of the video frame. */
+  zoom?: number;
+  /** Maximum output width/height in pixels (default: 1600 for receipts/recipes, 1280 for tags). */
+  maxDimension?: number;
+  /** Whether to apply gentle grayscale contrast normalization (default: false for receipts to preserve faint thermal ink). */
+  highContrastGrayscale?: boolean;
+  /** JPEG encoding quality 0..1 (default: 0.85). */
+  quality?: number;
+}
+
 /**
  * Zero-Storage In-Memory Capture:
- * Resizes the image frame to max width 800px on an off-screen HTML5 <canvas>,
- * converts to high-contrast grayscale, exports as base64 JPEG (0.7 quality),
+ * Resizes the image frame up to maxDimension (default 1600px) on an off-screen HTML5 <canvas>,
+ * optionally normalizes contrast, exports as base64 JPEG (0.85 quality),
  * and immediately wipes the canvas, image, and file input from RAM.
  */
 export async function compressImageToGrayscaleBase64(
   file: File,
-  inputElement?: HTMLInputElement | null
+  inputElement?: HTMLInputElement | null,
+  options?: ImageCaptureOptions
 ): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
@@ -76,10 +88,11 @@ export async function compressImageToGrayscaleBase64(
     img.onload = () => {
       const canvas = document.createElement('canvas');
       try {
-        const MAX_WIDTH = 800;
-        const origW = img.naturalWidth || img.width || 800;
-        const origH = img.naturalHeight || img.height || 600;
-        const scale = origW > MAX_WIDTH ? MAX_WIDTH / origW : 1;
+        const MAX_DIM = options?.maxDimension || 1600;
+        const origW = img.naturalWidth || img.width || 1280;
+        const origH = img.naturalHeight || img.height || 960;
+        const maxSide = Math.max(origW, origH);
+        const scale = maxSide > MAX_DIM ? MAX_DIM / maxSide : 1;
         const targetW = Math.max(1, Math.round(origW * scale));
         const targetH = Math.max(1, Math.round(origH * scale));
 
@@ -95,22 +108,23 @@ export async function compressImageToGrayscaleBase64(
 
         ctx.drawImage(img, 0, 0, targetW, targetH);
 
-        // Convert to high-contrast grayscale for optimal OCR clarity on shelf tags
-        const imageData = ctx.getImageData(0, 0, targetW, targetH);
-        const data = imageData.data;
-        const contrast = 1.35; // 35% contrast boost for sharp shelf-tag numbers
-        const intercept = 128 * (1 - contrast);
+        if (options?.highContrastGrayscale) {
+          const imageData = ctx.getImageData(0, 0, targetW, targetH);
+          const data = imageData.data;
+          const contrast = 1.15;
+          const intercept = 128 * (1 - contrast);
 
-        for (let i = 0; i < data.length; i += 4) {
-          const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-          const boosted = Math.max(0, Math.min(255, Math.round(lum * contrast + intercept)));
-          data[i] = boosted;
-          data[i + 1] = boosted;
-          data[i + 2] = boosted;
+          for (let i = 0; i < data.length; i += 4) {
+            const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+            const boosted = Math.max(0, Math.min(255, Math.round(lum * contrast + intercept)));
+            data[i] = boosted;
+            data[i + 1] = boosted;
+            data[i + 2] = boosted;
+          }
+          ctx.putImageData(imageData, 0, 0);
         }
-        ctx.putImageData(imageData, 0, 0);
 
-        const base64DataUrl = canvas.toDataURL('image/jpeg', 0.7);
+        const base64DataUrl = canvas.toDataURL('image/jpeg', options?.quality ?? 0.85);
         cleanupRam(canvas);
         resolve(base64DataUrl);
       } catch (err) {
@@ -121,7 +135,7 @@ export async function compressImageToGrayscaleBase64(
 
     img.onerror = () => {
       cleanupRam(null);
-      reject(new Error('Failed to decode shelf tag image'));
+      reject(new Error('Failed to decode image'));
     };
 
     img.src = objectUrl;
@@ -129,22 +143,31 @@ export async function compressImageToGrayscaleBase64(
 }
 
 /**
- * Zero-Storage Live Camera Frame Capture:
- * Captures the current frame from a live HTML5 <video> stream onto an off-screen
- * HTML5 <canvas>, resizes to max width 800px, converts to high-contrast grayscale,
- * exports as base64 JPEG (0.7 quality), and immediately wipes the canvas from RAM.
+ * Zero-Storage Live Camera Frame Capture with Digital Zoom Cropping:
+ * Captures the current frame (and active digital zoom crop region) from a live HTML5 <video>
+ * stream onto an off-screen HTML5 <canvas>, resizes up to 1600px, exports as sharp base64 JPEG,
+ * and immediately wipes the canvas from RAM.
  */
 export function compressVideoFrameToGrayscaleBase64(
-  videoEl: HTMLVideoElement
+  videoEl: HTMLVideoElement,
+  options?: ImageCaptureOptions
 ): string {
   const canvas = document.createElement('canvas');
   try {
-    const MAX_WIDTH = 800;
-    const origW = videoEl.videoWidth || videoEl.clientWidth || 800;
-    const origH = videoEl.videoHeight || videoEl.clientHeight || 600;
-    const scale = origW > MAX_WIDTH ? MAX_WIDTH / origW : 1;
-    const targetW = Math.max(1, Math.round(origW * scale));
-    const targetH = Math.max(1, Math.round(origH * scale));
+    const MAX_DIM = options?.maxDimension || 1600;
+    const origW = videoEl.videoWidth || videoEl.clientWidth || 1280;
+    const origH = videoEl.videoHeight || videoEl.clientHeight || 720;
+
+    const zoom = Math.max(1, Math.min(6, Number(options?.zoom) || 1));
+    const cropW = Math.max(1, origW / zoom);
+    const cropH = Math.max(1, origH / zoom);
+    const cropX = Math.max(0, (origW - cropW) / 2);
+    const cropY = Math.max(0, (origH - cropH) / 2);
+
+    const maxSide = Math.max(cropW, cropH);
+    const scale = maxSide > MAX_DIM ? MAX_DIM / maxSide : 1;
+    const targetW = Math.max(1, Math.round(cropW * scale));
+    const targetH = Math.max(1, Math.round(cropH * scale));
 
     canvas.width = targetW;
     canvas.height = targetH;
@@ -154,24 +177,25 @@ export function compressVideoFrameToGrayscaleBase64(
       throw new Error('Canvas context unavailable');
     }
 
-    ctx.drawImage(videoEl, 0, 0, targetW, targetH);
+    ctx.drawImage(videoEl, cropX, cropY, cropW, cropH, 0, 0, targetW, targetH);
 
-    // High-contrast grayscale normalization
-    const imageData = ctx.getImageData(0, 0, targetW, targetH);
-    const data = imageData.data;
-    const contrast = 1.35;
-    const intercept = 128 * (1 - contrast);
+    if (options?.highContrastGrayscale) {
+      const imageData = ctx.getImageData(0, 0, targetW, targetH);
+      const data = imageData.data;
+      const contrast = 1.15;
+      const intercept = 128 * (1 - contrast);
 
-    for (let i = 0; i < data.length; i += 4) {
-      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-      const boosted = Math.max(0, Math.min(255, Math.round(lum * contrast + intercept)));
-      data[i] = boosted;
-      data[i + 1] = boosted;
-      data[i + 2] = boosted;
+      for (let i = 0; i < data.length; i += 4) {
+        const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        const boosted = Math.max(0, Math.min(255, Math.round(lum * contrast + intercept)));
+        data[i] = boosted;
+        data[i + 1] = boosted;
+        data[i + 2] = boosted;
+      }
+      ctx.putImageData(imageData, 0, 0);
     }
-    ctx.putImageData(imageData, 0, 0);
 
-    const base64DataUrl = canvas.toDataURL('image/jpeg', 0.7);
+    const base64DataUrl = canvas.toDataURL('image/jpeg', options?.quality ?? 0.85);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     canvas.width = 0;
     canvas.height = 0;
@@ -183,8 +207,8 @@ export function compressVideoFrameToGrayscaleBase64(
 }
 
 /**
- * Sends the compressed grayscale base64 JPEG through our AI endpoint with a strict
- * 8-second AbortController timeout and sanitizes the response into ExtractedShelfTag.
+ * Sends the compressed base64 JPEG through our AI endpoint with a 20-second
+ * AbortController timeout and sanitizes the response into ExtractedShelfTag.
  */
 export async function extractShelfTagViaRouter(
   base64Jpeg: string,
@@ -193,7 +217,7 @@ export async function extractShelfTagViaRouter(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => {
     controller.abort();
-  }, 8000);
+  }, 20000);
 
   try {
     const response = await fetch(apiEndpoint, {
@@ -399,7 +423,7 @@ export async function extractRecipeViaRouter(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => {
     controller.abort();
-  }, 12000);
+  }, 25000);
 
   try {
     const response = await fetch(apiEndpoint, {
@@ -417,9 +441,12 @@ export async function extractRecipeViaRouter(
           return { ok: true, data: fb };
         }
       }
+      const errJson = await response.json().catch(() => null);
       return {
         ok: false,
-        error: 'Could not read recipe clearly—try pasting the ingredients or adding manually.',
+        error:
+          (typeof errJson?.error === 'string' && errJson.error) ||
+          'Could not read recipe clearly—try zooming in, taking a closer photo, or pasting the ingredients.',
       };
     }
 
@@ -449,7 +476,7 @@ export async function extractRecipeViaRouter(
       }
       return {
         ok: false,
-        error: 'No ingredients detected—try taking a closer photo or pasting the recipe text.',
+        error: 'No ingredients detected—try zooming in on the ingredient list or pasting the recipe text.',
       };
     }
 
@@ -491,9 +518,17 @@ function parseFallbackReceiptText(rawText: string): ExtractedReceipt {
     .filter(Boolean);
 
   const items: ExtractedReceiptItem[] = [];
+  let fallbackTotal = 0;
+
   lines.forEach((line) => {
+    const totalMatch = line.match(/(?:total|amount|purchase)\s*:?\s*(?:USD\s*)?\$?\s*(\d+\.\d{2})\b/i);
+    if (totalMatch) {
+      const tVal = parseFloat(totalMatch[1]);
+      if (tVal > 0) fallbackTotal = tVal;
+    }
+
     // Match lines like "Whole Milk 1 Gal $3.12" or "2x Large Eggs 2.89" or "Bananas - 1.48"
-    const priceMatch = line.match(/^(?:(\d+)\s*[xX@]\s*)?(.+?)\s+\$?(\d+\.\d{2})\b/);
+    const priceMatch = line.match(/^(?:(\d+)\s*[xX@]\s*)?(.+?)\s+(?:USD\s*)?\$?(\d+\.\d{2})\b/);
     if (priceMatch) {
       const qty = Math.max(1, parseInt(priceMatch[1] || '1', 10) || 1);
       const cleanName = priceMatch[2].replace(/[-–—:]+$/, '').trim();
@@ -513,6 +548,16 @@ function parseFallbackReceiptText(rawText: string): ExtractedReceipt {
       }
     }
   });
+
+  if (items.length === 0 && fallbackTotal > 0) {
+    items.push({
+      name: 'Receipt Purchase Summary',
+      pricePaid: Number(fallbackTotal.toFixed(2)),
+      quantity: 1,
+      unit: '1 Receipt',
+      category: 'Pantry',
+    });
+  }
 
   const subtotal = Number(
     items.reduce((acc, item) => acc + item.pricePaid * item.quantity, 0).toFixed(2)
@@ -535,7 +580,7 @@ export async function extractReceiptViaRouter(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => {
     controller.abort();
-  }, 12000);
+  }, 30000);
 
   try {
     const response = await fetch(apiEndpoint, {
@@ -553,9 +598,12 @@ export async function extractReceiptViaRouter(
           return { ok: true, data: fb };
         }
       }
+      const errJson = await response.json().catch(() => null);
       return {
         ok: false,
-        error: 'Receipt unclear—paste receipt lines or log item price below.',
+        error:
+          (typeof errJson?.error === 'string' && errJson.error) ||
+          'Receipt unclear—use the 2x/3x camera zoom on the item & price lines or paste receipt lines below.',
       };
     }
 
@@ -582,17 +630,40 @@ export async function extractReceiptViaRouter(
         };
       });
 
+    // If the user photographed the bottom total/tender footer of the receipt where individual item names were cut off,
+    // still preserve the scanned store, date, and total as a receipt summary entry rather than failing.
     if (sanitizedItems.length === 0) {
-      if (payload.rawReceiptText && payload.rawReceiptText.trim()) {
+      const detectedTotal =
+        typeof raw?.total === 'number' && raw.total > 0
+          ? Number(raw.total.toFixed(2))
+          : typeof raw?.subtotal === 'number' && raw.subtotal > 0
+          ? Number(raw.subtotal.toFixed(2))
+          : 0;
+
+      if (detectedTotal > 0) {
+        const storeLabel =
+          typeof raw?.storeName === 'string' && raw.storeName.trim()
+            ? raw.storeName.trim()
+            : 'Store';
+        sanitizedItems.push({
+          name: `${storeLabel} Receipt Total (Scan upper receipt to itemize)`,
+          pricePaid: detectedTotal,
+          quantity: 1,
+          unit: '1 Receipt',
+          category: 'Pantry',
+        });
+      } else if (payload.rawReceiptText && payload.rawReceiptText.trim()) {
         const fb = parseFallbackReceiptText(payload.rawReceiptText);
         if (fb.items.length > 0) {
           return { ok: true, data: fb };
         }
+      } else {
+        return {
+          ok: false,
+          error:
+            'No item prices visible in frame—use 1.5x–3x Zoom and frame the receipt item lines & dollar prices, or log manually below.',
+        };
       }
-      return {
-        ok: false,
-        error: 'No priced items found on receipt—try a closer photo or enter items manually.',
-      };
     }
 
     const computedSub = Number(
@@ -637,7 +708,7 @@ export async function extractReceiptViaRouter(
     }
     return {
       ok: false,
-      error: 'Receipt scan timed out—paste receipt lines or log prices manually.',
+      error: 'Receipt scan timed out—try zooming in on the item prices or paste receipt lines below.',
     };
   }
 }

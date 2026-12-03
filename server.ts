@@ -635,7 +635,9 @@ Extract the store name, receipt date (YYYY-MM-DD if visible), subtotal, tax, tot
 Rules:
 1. Decode abbreviated receipt item names into clean, human-readable grocery names (e.g. "GV WHL MLK 1GAL" -> "Whole Milk", unit: "1 Gallon", category: "Dairy & Eggs").
 2. Set "pricePaid" to the unit price paid for a single item (if 2 items cost $6.00 total, set quantity: 2 and pricePaid: 3.00).
-3. Map "category" strictly to one of: "Produce", "Dairy & Eggs", "Meat & Seafood", "Pantry", "Bakery", "Frozen", "Beverages", "Household".`;
+3. Detect "storeName" from headers, logos, loyalty lines, or survey/footer URLs (e.g. "TalkToFoodCity.com" or "KVAT" -> "Food City"; "walmart.com" or "WM Supercenter" -> "Walmart"; "foodlion.com" or "MVP Savings" -> "Food Lion").
+4. If the photo only shows the bottom payment/total/footer section of a receipt (e.g. "Total: USD $2.61", "EFT Purchase", "Nations Benefits PURSE", "YOU SAVED 0.50") and individual grocery line items above are out of frame, still return the detected storeName, receiptDate, tax, and total, AND include 1 summary item in "items" with name: "Receipt Purchase Total (Item lines out of frame)", pricePaid set to the receipt total, quantity: 1, unit: "1 Receipt", and category: "Pantry".
+5. Map "category" strictly to one of: "Produce", "Dairy & Eggs", "Meat & Seafood", "Pantry", "Bakery", "Frozen", "Beverages", "Household".`;
 
     const parts: any[] = [];
     if (parsedImage) {
@@ -702,23 +704,38 @@ Rules:
     });
 
     const parsed = JSON.parse(response.text?.trim() || '{}');
+    const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+    const totalNum = typeof parsed.total === 'number' ? parsed.total : null;
+    const subtotalNum = typeof parsed.subtotal === 'number' ? parsed.subtotal : null;
+
+    if (rawItems.length === 0 && ((totalNum && totalNum > 0) || (subtotalNum && subtotalNum > 0))) {
+      const fallbackAmount = Number((totalNum || subtotalNum || 0).toFixed(2));
+      rawItems.push({
+        name: `${parsed.storeName || 'Store'} Receipt Total (Footer Scan)`,
+        pricePaid: fallbackAmount,
+        quantity: 1,
+        unit: '1 Receipt',
+        category: 'Pantry',
+      });
+    }
+
     res.json({
       storeName: parsed.storeName ?? null,
       receiptDate: parsed.receiptDate ?? null,
-      subtotal: typeof parsed.subtotal === 'number' ? parsed.subtotal : null,
+      subtotal: subtotalNum,
       tax: typeof parsed.tax === 'number' ? parsed.tax : null,
-      total: typeof parsed.total === 'number' ? parsed.total : null,
-      items: Array.isArray(parsed.items) ? parsed.items : [],
+      total: totalNum,
+      items: rawItems,
     });
   } catch (error: any) {
     console.error('Receipt Scan Error:', error?.message || error);
     res.status(500).json({
-      error: 'Receipt unclear—try pasting receipt lines or entering item prices manually.',
+      error: 'Receipt unclear—use camera zoom (1.5x–3x) on the item & price lines or enter item prices manually.',
     });
   }
 });
 
-// 5. High-Quality Image Generation Endpoint using gemini-3-pro-image-preview with 1K, 2K, 4K size support
+// 5. High-Quality Image Generation Endpoint using gemini-nano-banana-2.1 with 1K, 2K, 4K size support
 app.post('/api/generate-image', async (req, res) => {
   try {
     const { prompt, imageSize = '1K', aspectRatio = '4:3' } = req.body ?? {};
@@ -728,27 +745,61 @@ app.post('/api/generate-image', async (req, res) => {
     }
 
     const validSizes = ['1K', '2K', '4K'];
-    const validRatios = ['1:1', '4:3', '16:9', '3:4', '3:2', '2:3', '9:16'];
+    const validRatios = ['1:1', '3:4', '4:3', '9:16', '16:9'];
     const size = typeof imageSize === 'string' && validSizes.includes(imageSize) ? imageSize : '1K';
     const ratio = typeof aspectRatio === 'string' && validRatios.includes(aspectRatio) ? aspectRatio : '4:3';
 
     const ai = getAiClient();
-    const response = await ai.models.generateContent({
-      model: 'gemini-3-pro-image-preview',
-      contents: {
-        parts: [
-          {
-            text: cleanPrompt,
+    const imageModelCandidates: Array<{ model: string; supportsImageSize: boolean }> = [
+      { model: 'gemini-nano-banana-2.1', supportsImageSize: true },
+      { model: 'gemini-3-pro-image', supportsImageSize: true },
+      { model: 'gemini-3.1-flash-lite-image', supportsImageSize: false },
+    ];
+
+    let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+    let usedModel = imageModelCandidates[0].model;
+    let lastError: unknown = null;
+
+    for (const candidate of imageModelCandidates) {
+      try {
+        response = await ai.models.generateContent({
+          model: candidate.model,
+          contents: {
+            parts: [
+              {
+                text: cleanPrompt,
+              },
+            ],
           },
-        ],
-      },
-      config: {
-        imageConfig: {
-          aspectRatio: ratio,
-          imageSize: size,
-        },
-      },
-    });
+          config: {
+            imageConfig: candidate.supportsImageSize
+              ? {
+                  aspectRatio: ratio,
+                  imageSize: size,
+                }
+              : {
+                  aspectRatio: ratio,
+                },
+          },
+        });
+        usedModel = candidate.model;
+        break;
+      } catch (err: any) {
+        const status = Number(err?.status || err?.code || 0);
+        const msg = String(err?.message || err);
+        console.error(`Gemini Image Generation failed for "${candidate.model}":`, status || '', msg);
+        lastError = err;
+        // Continue trying fallback models on 404/429/503
+        if (status === 404 || status === 429 || status === 503 || /NOT_FOUND|RESOURCE_EXHAUSTED/i.test(msg)) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!response) {
+      throw lastError || new Error('No image generation model was available.');
+    }
 
     let imageUrl: string | null = null;
     let textNote = '';
@@ -775,19 +826,20 @@ app.post('/api/generate-image', async (req, res) => {
     res.json({
       imageUrl,
       imageSize: size,
-      model: 'gemini-3-pro-image-preview',
+      model: usedModel,
       note: textNote,
     });
   } catch (error: any) {
     console.error('Gemini Image Generation Error:', error?.message || error);
-    res.status(500).json({
-      error: 'Unable to generate image right now. Please try again.',
+    const classified = classifyGeminiError(error);
+    res.status(classified.status).json({
+      error: classified.message,
     });
   }
 });
 
 // 6. Real-Time Store Address & Distance Lookup by ZIP Code + Optional Street Address
-// Uses Zippopotam.us + US Census Geocoder (with Nominatim fallback) + Google Search Grounding (gemini-2.5-flash)
+// Uses Zippopotam.us + US Census Geocoder (with Nominatim fallback) + Google Search Grounding (gemini-4-hydrogen)
 app.post('/api/lookup-stores-by-zip', async (req, res) => {
   const { zipCode, streetAddress } = req.body ?? {};
   const cleanZip = String(zipCode || '').replace(/\D/g, '').slice(0, 5);
@@ -903,7 +955,7 @@ app.post('/api/lookup-stores-by-zip', async (req, res) => {
   // Step 2: Use Gemini with Google Search Grounding (v1beta required for googleSearch tool)
   try {
     const ai = getAiClient('v1beta');
-    const response = await generateWithFallback(ai, 'gemini-2.5-flash', {
+    const response = await generateWithFallback(ai, 'gemini-4-hydrogen', {
       contents: `Use Google Search to find the nearest real, currently open physical grocery store street addresses and driving distances in miles FROM ${originDescription} for each of these 3 chains:
 1. Food City (K-VA-T Food Stores, foodcity.com)
 2. Food Lion (foodlion.com)

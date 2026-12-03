@@ -1,0 +1,100 @@
+name: Build Windows MSIX
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-msix:
+    name: Build Windows Store MSIX Bundle (Tauri v2)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Node.js dependencies
+        shell: pwsh
+        run: |
+          if (Test-Path "package-lock.json") {
+            npm ci --legacy-peer-deps
+          } else {
+            npm install --legacy-peer-deps
+          }
+
+      - name: Build Windows Store MSIX Bundle
+        run: npm run tauri:windows:build -- --runner npm
+
+      - name: Upload Windows MSIX Bundle as GitHub Actions Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CartScout-Windows-MSIX
+          path: src-tauri/target/msix/*.msixbundle
+          if-no-files-found: error
+
+      - name: Resolve GitHub Release tag for this commit
+        if: github.ref == 'refs/heads/main'
+        id: release_meta
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $sha = "${{ github.sha }}"
+          $tag = ""
+          $name = ""
+          try {
+            $releases = gh api "repos/${{ github.repository }}/releases?per_page=15" | ConvertFrom-Json
+            foreach ($rel in $releases) {
+              if (($rel.target_commitish -eq $sha) -or ($rel.body -and $rel.body.Contains($sha))) {
+                $tag = $rel.tag_name
+                $name = $rel.name
+                break
+              }
+            }
+          } catch {
+            Write-Host "Could not query existing releases; creating a release tag for this run."
+          }
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            $tag = "v1.0.${{ github.run_number }}"
+            $name = "CartScout Build #${{ github.run_number }}"
+          }
+          Write-Host "Attaching Windows MSIX bundle to release: $tag ($name)"
+          "tag_name=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "release_name=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Attach Windows MSIX Bundle to GitHub Release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag_name }}
+          name: ${{ steps.release_meta.outputs.release_name }}
+          append_body: true
+          body: |
+
+            ### Windows Store MSIX Bundle (Tauri v2)
+            - Attached `*.msixbundle` built from commit `${{ github.sha }}` (unsigned for Microsoft Partner Center / Store signing).
+          files: src-tauri/target/msix/*.msixbundle
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

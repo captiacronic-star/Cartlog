@@ -1,0 +1,25 @@
+{
+  "publisher": "CN=YOUR_PUBLISHER_ID",
+  "publisherDisplayName": "YOUR_PUBLISHER_DISPLAY_NAME",
+  "capabilities": {
+    "general": [
+      "internetClient"
+    ],
+    "device": [
+      "webcam"
+    ]
+  },
+  "extensions": {
+    "shareTarget": false,
+    "fileAssociations": [],
+    "protocolHandlers": []
+  },
+  "signing": {
+    "pfx": null,
+    "pfxPassword": null
+  },
+  "resourceIndex": {
+    "enabled": false,
+    "keepConfig": false
+  }
+}
