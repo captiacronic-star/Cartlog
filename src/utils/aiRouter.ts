@@ -214,6 +214,12 @@ export async function extractShelfTagViaRouter(
   base64Jpeg: string,
   apiEndpoint: string
 ): Promise<{ ok: boolean; data?: ExtractedShelfTag; error?: string }> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      ok: false,
+      error: 'Offline mode active—enter shelf price & weight manually (saved locally)',
+    };
+  }
   const controller = new AbortController();
   const timeoutId = setTimeout(() => {
     controller.abort();
@@ -420,6 +426,18 @@ export async function extractRecipeViaRouter(
   payload: { imageBase64?: string; rawRecipeText?: string },
   apiEndpoint: string
 ): Promise<{ ok: boolean; data?: ExtractedRecipe; error?: string }> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (payload.rawRecipeText && payload.rawRecipeText.trim()) {
+      const fb = parseFallbackRecipeText(payload.rawRecipeText);
+      if (fb.ingredients.length > 0) {
+        return { ok: true, data: fb };
+      }
+    }
+    return {
+      ok: false,
+      error: 'Offline mode active—paste recipe ingredient lines below to parse 100% locally.',
+    };
+  }
   const controller = new AbortController();
   const timeoutId = setTimeout(() => {
     controller.abort();
@@ -577,6 +595,19 @@ export async function extractReceiptViaRouter(
   payload: { imageBase64?: string; rawReceiptText?: string },
   apiEndpoint: string
 ): Promise<{ ok: boolean; data?: ExtractedReceipt; error?: string }> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (payload.rawReceiptText && payload.rawReceiptText.trim()) {
+      const fb = parseFallbackReceiptText(payload.rawReceiptText);
+      if (fb.items.length > 0) {
+        return { ok: true, data: fb };
+      }
+    }
+    return {
+      ok: false,
+      error:
+        'Offline mode active—paste receipt lines below or log prices manually (saved 100% locally).',
+    };
+  }
   const controller = new AbortController();
   const timeoutId = setTimeout(() => {
     controller.abort();

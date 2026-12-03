@@ -166,7 +166,7 @@ export const TRANSLATIONS = {
     projectionAccuracy: 'Checkout Accuracy',
     monthlySpendChart: 'Monthly Grocery Spend',
     stockUpTargetsTitle: 'Stock-Up Target Price Alerts',
-    stockUpTargetsSub: 'Set your buy-now unit price threshold on staples. CartScout flags active deals across all stores.',
+    stockUpTargetsSub: 'Set your buy-now unit price threshold on staples. CartTally flags active deals across all stores.',
     setTargetPrice: 'Set Target',
     targetPlaceholder: 'Target $',
     activeDealsNow: 'Active Stock-Up Deals Right Now',
@@ -195,7 +195,7 @@ export const TRANSLATIONS = {
     centerShelfReticle: 'Center shelf price & package weight inside box',
 
     // Guide & Changelog Header
-    docLabel: 'CartScout Documentation',
+    docLabel: 'CartTally Documentation',
     docTitle: 'How to Use Guide & Release Changelog',
     docSearchPlaceholder: 'Search guide or updates...',
     tabGuide: 'Guide',
@@ -336,7 +336,7 @@ export const TRANSLATIONS = {
     projectionAccuracy: 'Precisión en Caja',
     monthlySpendChart: 'Gasto Mensual en Comestibles',
     stockUpTargetsTitle: 'Alertas de Precio Objetivo (Stock-Up)',
-    stockUpTargetsSub: 'Fija el precio máximo al que deseas surtirte. CartScout avisará cuando una tienda iguale o mejore tu precio.',
+    stockUpTargetsSub: 'Fija el precio máximo al que deseas surtirte. CartTally avisará cuando una tienda iguale o mejore tu precio.',
     setTargetPrice: 'Fijar Meta',
     targetPlaceholder: 'Meta $',
     activeDealsNow: 'Ofertas Objetivo Activas Ahora',
@@ -365,7 +365,7 @@ export const TRANSLATIONS = {
     centerShelfReticle: 'Centra el precio del estante y el peso dentro del recuadro',
 
     // Guide & Changelog Header
-    docLabel: 'Documentación de CartScout',
+    docLabel: 'Documentación de CartTally',
     docTitle: 'Guía de Uso e Historial de Versiones',
     docSearchPlaceholder: 'Buscar en guía o cambios...',
     tabGuide: 'Guía',

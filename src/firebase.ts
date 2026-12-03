@@ -24,6 +24,9 @@ export const ALLOWED_BRIDGE_TARGET_ORIGINS = new Set<string>([
   'http://localhost:5173',
   'https://localhost',
   'http://localhost',
+  'http://tauri.localhost',
+  'https://tauri.localhost',
+  'tauri://localhost',
 ]);
 
 export enum OperationType {
@@ -79,16 +82,17 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
+  } catch {
+    // Ignore transient offline/connection check failures so offline desktop/mobile launches cleanly
   }
 }
 
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
   void testConnection();
 }
 
@@ -158,7 +162,7 @@ export function sanitizeJoinCode(raw: string): string {
   return (raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
 }
 
-export function sanitizePublicDisplayName(rawName?: string | null, fallback = 'CartScout Shopper'): string {
+export function sanitizePublicDisplayName(rawName?: string | null, fallback = 'CartTally Shopper'): string {
   const cleaned = (rawName || '')
     .trim()
     .replace(/\S+@\S+\.\S+/g, '')

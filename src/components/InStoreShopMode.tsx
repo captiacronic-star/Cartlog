@@ -36,6 +36,7 @@ import {
 } from '../utils/shopSmartFeatures';
 import { fromCents, toCents } from '../utils/unitNormalizer';
 import { useLanguage } from '../i18n/LanguageContext';
+import { safeShareOrCopy } from '../utils/platform';
 
 export interface ShopModeLineItem {
   item: GroceryCatalogItem;
@@ -365,21 +366,13 @@ export default function InStoreShopMode({
       })),
     });
 
-    try {
-      if (navigator.share) {
-        await navigator.share({ title: `CartScout — ${storeName}`, text });
-        setShareFeedback(`Shared ${storeName} checklist`);
-      } else {
-        await navigator.clipboard.writeText(text);
-        setShareFeedback(`Copied ${storeName} checklist (${scoped.length} items)`);
-      }
-    } catch {
-      try {
-        await navigator.clipboard.writeText(text);
-        setShareFeedback(`Copied ${storeName} checklist (${scoped.length} items)`);
-      } catch {
-        setShareFeedback('Could not access clipboard');
-      }
+    const outcome = await safeShareOrCopy({ title: `CartTally — ${storeName}`, text });
+    if (outcome === 'shared') {
+      setShareFeedback(`Shared ${storeName} checklist`);
+    } else if (outcome === 'copied') {
+      setShareFeedback(`Copied ${storeName} checklist (${scoped.length} items)`);
+    } else {
+      setShareFeedback('Could not access clipboard');
     }
     setTimeout(() => setShareFeedback(null), 2600);
   };

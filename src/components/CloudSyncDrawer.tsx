@@ -44,6 +44,7 @@ import {
   signOutFirebase,
   stripUndefinedDeep,
 } from '../firebase';
+import { resolveBackendEndpoint, safeClipboardWrite } from '../utils/platform';
 import { useLanguage } from '../i18n/LanguageContext';
 import type { GroceryCatalogItem, StoreId, StoreMetadata } from '../data/groceryData';
 
@@ -95,20 +96,7 @@ interface CloudSyncDrawerProps {
 const STORAGE_KEY_SAVED_LISTS = 'cartscout_saved_lists_v1';
 const STORAGE_KEY_RECEIPTS = 'cartscout_saved_receipts_v1';
 const STORAGE_KEY_DIRECT_CLOUD_EMAIL = 'cartscout_direct_cloud_email_v1';
-const CLOUD_BACKEND_BASE = 'https://ais-pre-qowygau5tet223fm2t22im-244351681856.us-west2.run.app';
-
-function getCloudApiEndpoint(path: string): string {
-  if (typeof window !== 'undefined') {
-    const isCapacitorOrLocalApk =
-      window.location.protocol === 'capacitor:' ||
-      window.location.protocol === 'file:' ||
-      (window.location.hostname === 'localhost' && window.location.port !== '3000');
-    if (isCapacitorOrLocalApk) {
-      return `${CLOUD_BACKEND_BASE}${path}`;
-    }
-  }
-  return path;
-}
+const getCloudApiEndpoint = resolveBackendEndpoint;
 
 export default function CloudSyncDrawer({
   isOpen,
@@ -471,7 +459,7 @@ export default function CloudSyncDrawer({
 
       const displayName = sanitizePublicDisplayName(
         user?.displayName || activeAccountKey.split('@')[0],
-        'CartScout Shopper'
+        'CartTally Shopper'
       );
 
       let savedToServer = false;
@@ -1042,13 +1030,13 @@ export default function CloudSyncDrawer({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `cartscout-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `carttally-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
     showTempStatus(
       lang === 'es'
-        ? 'Respaldo completo de CartScout descargado (.json).'
-        : 'Downloaded full CartScout backup (.json).'
+        ? 'Respaldo completo de CartTally descargado (.json).'
+        : 'Downloaded full CartTally backup (.json).'
     );
   };
 
@@ -1185,7 +1173,7 @@ export default function CloudSyncDrawer({
             : 'Restored full backup (cart, pricebook, lists & receipts)!'
         );
       } catch {
-        setErrorMessage('Invalid CartScout backup file. Please select a valid .json export.');
+        setErrorMessage('Invalid CartTally backup file. Please select a valid .json export.');
       }
     };
     reader.readAsText(file);
@@ -1367,13 +1355,17 @@ export default function CloudSyncDrawer({
                       <button
                         type="button"
                         onClick={async () => {
-                          await navigator.clipboard.writeText(
-                            `Join my CartScout Household!\nHousehold ID: ${activeHouseholdId}\nJoin Code: ${householdMeta.joinCode}`
+                          const ok = await safeClipboardWrite(
+                            `Join my CartTally Household!\nHousehold ID: ${activeHouseholdId}\nJoin Code: ${householdMeta.joinCode}`
                           );
                           showTempStatus(
-                            lang === 'es'
-                              ? '¡ID de Hogar y Código copiados!'
-                              : 'Copied Household ID & Join Code!'
+                            ok
+                              ? lang === 'es'
+                                ? '¡ID de Hogar y Código copiados!'
+                                : 'Copied Household ID & Join Code!'
+                              : lang === 'es'
+                                ? 'No se pudo copiar al portapapeles.'
+                                : 'Clipboard unavailable on this device.'
                           );
                         }}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-[11px] font-semibold hover:bg-emerald-800 cursor-pointer"
@@ -1483,7 +1475,7 @@ export default function CloudSyncDrawer({
             <p className="text-[11px] text-slate-600 dark:text-slate-400">
               {lang === 'es'
                 ? 'Exporta o restaura todos tus precios, listas guardadas, historial de recibos, tiendas personalizadas y preferencias en un solo archivo JSON.'
-                : 'Export or restore your entire CartScout pricebook, saved lists, receipt history, custom stores, and preferences as a single JSON file.'}
+                : 'Export or restore your entire CartTally pricebook, saved lists, receipt history, custom stores, and preferences as a single JSON file.'}
             </p>
             <div className="grid grid-cols-2 gap-2">
               <button

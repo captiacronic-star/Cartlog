@@ -164,7 +164,7 @@ export function buildStoreShareChecklist(params: {
 }): string {
   const { storeName, storeAddress, items, subtotal, estimatedTax, zipCode } = params;
   const lines: string[] = [
-    `CartScout List — ${storeName} (ZIP ${zipCode})`,
+    `CartTally List — ${storeName} (ZIP ${zipCode})`,
     ...(storeAddress ? [storeAddress] : []),
     '',
   ];

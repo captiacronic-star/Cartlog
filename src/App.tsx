@@ -118,6 +118,7 @@ import WeeklySpecialsAlertCenter from './components/WeeklySpecialsAlertCenter';
 import BudgetGuardrailBanner from './components/BudgetGuardrailBanner';
 import ShoppingListManager from './components/ShoppingListManager';
 import GuideAndChangelogView from './components/GuideAndChangelogView';
+import AdsterraSlot from './components/AdsterraSlot';
 import StoreDistanceMapVisualizer from './components/StoreDistanceMapVisualizer';
 import KeepNotesImportModal, { KeepImportPayload } from './components/KeepNotesImportModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -137,21 +138,9 @@ import {
   StoreAisleOrderMap,
 } from './utils/shopSmartFeatures';
 import { useLanguage } from './i18n/LanguageContext';
+import { resolveBackendEndpoint, safeShareOrCopy } from './utils/platform';
 
-// Helper to resolve backend API URL both on Web and inside standalone Capacitor Android APK
-const CLOUD_BACKEND_BASE = 'https://ais-pre-qowygau5tet223fm2t22im-244351681856.us-west2.run.app';
-function getApiEndpoint(path: string): string {
-  if (typeof window !== 'undefined') {
-    const isCapacitorOrLocalApk =
-      window.location.protocol === 'capacitor:' ||
-      window.location.protocol === 'file:' ||
-      (window.location.hostname === 'localhost' && window.location.port !== '3000');
-    if (isCapacitorOrLocalApk) {
-      return `${CLOUD_BACKEND_BASE}${path}`;
-    }
-  }
-  return path;
-}
+const getApiEndpoint = resolveBackendEndpoint;
 
 export interface CartEntry {
   item: GroceryCatalogItem;
@@ -2306,21 +2295,16 @@ export default function App() {
       items: listItems,
     });
 
-    try {
-      if (navigator.share) {
-        await navigator.share({ title: `CartScout — ${storeMeta.shortName} List`, text: checklistText });
-        setShareChecklistNote(`Shared ${storeMeta.shortName} list (${rowsForStore.length} items)`);
-      } else {
-        await navigator.clipboard.writeText(checklistText);
-        setShareChecklistNote(`Copied ${storeMeta.shortName} list (${rowsForStore.length} items)`);
-      }
-    } catch {
-      try {
-        await navigator.clipboard.writeText(checklistText);
-        setShareChecklistNote(`Copied ${storeMeta.shortName} list (${rowsForStore.length} items)`);
-      } catch {
-        setShareChecklistNote('Could not copy checklist');
-      }
+    const outcome = await safeShareOrCopy({
+      title: `CartTally — ${storeMeta.shortName} List`,
+      text: checklistText,
+    });
+    if (outcome === 'shared') {
+      setShareChecklistNote(`Shared ${storeMeta.shortName} list (${rowsForStore.length} items)`);
+    } else if (outcome === 'copied') {
+      setShareChecklistNote(`Copied ${storeMeta.shortName} list (${rowsForStore.length} items)`);
+    } else {
+      setShareChecklistNote('Could not copy checklist');
     }
     setTimeout(() => setShareChecklistNote(null), 2800);
   };
@@ -4461,10 +4445,10 @@ export default function App() {
   const checkedCount = cart.filter((c) => c.checked).length;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAFAFA] dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-24 md:pb-0 transition-colors">
+    <div className="min-h-screen flex flex-col overflow-x-clip bg-[#FAFAFA] dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-24 md:pb-0 transition-colors">
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3.5 sm:px-6 py-2 sm:py-3.5">
-        <div className="max-w-[1360px] mx-auto flex items-center justify-between gap-3 sm:gap-8">
+        <div className="max-w-[1440px] mx-auto flex items-center justify-between gap-3 sm:gap-8">
           {/* Zone 1: Single text element wordmark */}
           <a
             href="#top"
@@ -4474,7 +4458,7 @@ export default function App() {
             }}
             className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0"
           >
-            CartScout
+            CartTally
           </a>
 
           {/* Zone 2: Concise Single-Line Nav Links */}
@@ -5719,7 +5703,7 @@ export default function App() {
       </section>
 
       {/* Main Content Container */}
-      <main className="flex-1 max-w-[1360px] w-full mx-auto px-3.5 sm:px-6 py-4 sm:py-8 space-y-4 sm:space-y-6">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-8 space-y-4 sm:space-y-6">
         {/* SECTION 1: GROCERY LIST BUILDER, EDITOR & PRICE COMPARATOR (or IN-STORE SHOP MODE) */}
         {activeSection === 'comparator' && inStoreShopMode && (
           <InStoreShopMode
@@ -9233,6 +9217,13 @@ export default function App() {
                 )}
                 </div>
               </CollapsibleSection>
+
+              {/* Minimal Adsterra Sidebar Slot (Compact Native Placeholder) */}
+              <AdsterraSlot
+                slotId="carttally-sidebar-native"
+                variant="native-compact"
+                isOfflineMode={dataMode === 'offline'}
+              />
             </aside>
             </div>
           </div>
@@ -9774,6 +9765,16 @@ export default function App() {
             onOpenKeepImport={() => setShowKeepImportModal(true)}
           />
         )}
+
+        {/* Minimal Adsterra Footer Banner Slot (Hidden when unconfigured/offline or in Shop Mode) */}
+        {!inStoreShopMode && (
+          <AdsterraSlot
+            slotId="carttally-footer-banner"
+            variant="leaderboard"
+            isOfflineMode={dataMode === 'offline'}
+            className="pt-2"
+          />
+        )}
       </main>
 
       {/* Google Keep Notes Importer Modal */}
@@ -9831,10 +9832,10 @@ export default function App() {
       <UndoToast toast={undoToast} onDismiss={() => setUndoToast(null)} />
 
       {/* Quiet Footer */}
-      <footer className="bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-5 mt-8 sm:mt-12">
-        <div className="max-w-[1360px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
+      <footer className="bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-4 sm:px-6 lg:px-8 py-5 mt-8 sm:mt-12">
+        <div className="max-w-[1440px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
           <div className="text-center sm:text-left">
-            CartScout Regional Grocery Price Optimizer · Comparing Food City, Food Lion, and Walmart by ZIP Code
+            CartTally Regional Grocery Price Optimizer · Comparing Food City, Food Lion, and Walmart by ZIP Code
           </div>
           <div className="flex flex-wrap items-center justify-center gap-4">
             <button

@@ -6,6 +6,7 @@ import {
   signInWithGoogle,
 } from '../firebase';
 import { useLanguage } from '../i18n/LanguageContext';
+import { safeClipboardWrite } from '../utils/platform';
 
 export function encodeBridgeTokenPayload(idToken: string | null, accessToken: string | null): string {
   const payload = JSON.stringify({
@@ -103,12 +104,10 @@ export default function FirebaseAuthBridgeModal() {
 
   const handleCopyCode = async () => {
     if (!bridgeCode) return;
-    try {
-      await navigator.clipboard.writeText(bridgeCode);
+    const ok = await safeClipboardWrite(bridgeCode);
+    if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 3500);
-    } catch {
-      // ignore
     }
   };
 
@@ -122,8 +121,8 @@ export default function FirebaseAuthBridgeModal() {
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
               {lang === 'es'
-                ? 'Puente de Inicio de Sesión de CartScout'
-                : 'CartScout Google Sign-In Bridge'}
+                ? 'Puente de Inicio de Sesión de CartTally'
+                : 'CartTally Google Sign-In Bridge'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {lang === 'es'
@@ -159,7 +158,7 @@ export default function FirebaseAuthBridgeModal() {
               <div className="text-xs font-medium text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 rounded-xl px-3 py-2">
                 {lang === 'es'
                   ? '¡Sesión enviada automáticamente a tu ventana principal! Si estás en otra pestaña o app instalada, copia el código abajo.'
-                  : 'Sign-in sent automatically to your main CartScout window! If you opened this in a separate mobile tab or PWA, copy the 1-time code below.'}
+                  : 'Sign-in sent automatically to your main CartTally window! If you opened this in a separate mobile tab or PWA, copy the 1-time code below.'}
               </div>
             )}
 

@@ -45,7 +45,7 @@ jobs:
           cat << 'EOF' > capacitor.config.json
           {
             "appId": "com.cartscout.groceryoptimizer",
-            "appName": "CartScout",
+            "appName": "CartTally",
             "webDir": "dist",
             "plugins": {
               "CapacitorHttp": {
@@ -73,7 +73,7 @@ jobs:
       - name: Upload Android APK as GitHub Actions Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CartScout-Android-APK
+          name: CartTally-Android-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
@@ -82,9 +82,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
-          name: CartScout Android APK Build #${{ github.run_number }}
+          name: CartTally Android APK Build #${{ github.run_number }}
           body: |
-            Automated standalone Android APK build for **CartScout — Grocery Price Optimizer** compiled from commit `${{ github.sha }}`.
+            Automated standalone Android APK build for **CartTally — Grocery Price Optimizer** compiled from commit `${{ github.sha }}`.
 
             ### Installation Instructions
             1. Download `app-debug.apk` below onto your Android device.

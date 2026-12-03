@@ -1,7 +1,7 @@
 [package]
 name = "cartscout"
 version = "1.0.0"
-description = "CartScout — Grocery Price Optimizer"
+description = "CartTally — Grocery Price Optimizer"
 authors = ["Tactile Logic"]
 edition = "2021"
 

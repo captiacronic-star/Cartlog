@@ -26,6 +26,7 @@ import {
 } from '../utils/keepNotesParser';
 import { fromCents, toCents } from '../utils/unitNormalizer';
 import { GroceryCatalogItem } from '../data/groceryData';
+import { safeClipboardRead } from '../utils/platform';
 
 export interface KeepImportPayload {
   noteTitle: string;
@@ -127,27 +128,21 @@ export default function KeepNotesImportModal({
   const handleClipboardPaste = async () => {
     setFeedbackError(null);
     setFeedbackInfo(null);
-    try {
-      if (!navigator.clipboard?.readText) {
-        setFeedbackError(
-          'Clipboard access is unavailable in this browser. Tap inside the text box and paste your Google Keep note manually.'
-        );
-        return;
-      }
-      const text = await navigator.clipboard.readText();
-      if (!text.trim()) {
-        setFeedbackError(
-          'Your clipboard is empty. Open Google Keep, copy your grocery note, then tap Paste from Clipboard.'
-        );
-        return;
-      }
-      handlePasteTextChange(text);
-      setFeedbackInfo('Pasted from clipboard and parsed your Keep checklist.');
-    } catch {
+    const text = await safeClipboardRead();
+    if (text === null) {
       setFeedbackError(
-        'Browser blocked automatic clipboard read. Tap inside the box below and paste directly (Ctrl+V / long-press Paste).'
+        'Automatic clipboard read is unavailable or blocked. Tap inside the text box below and paste directly (Ctrl+V / long-press Paste).'
       );
+      return;
     }
+    if (!text.trim()) {
+      setFeedbackError(
+        'Your clipboard is empty. Open Google Keep, copy your grocery note, then tap Paste from Clipboard.'
+      );
+      return;
+    }
+    handlePasteTextChange(text);
+    setFeedbackInfo('Pasted from clipboard and parsed your Keep checklist.');
   };
 
   const handleKeepFilesUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -874,7 +869,7 @@ export default function KeepNotesImportModal({
 
           {/* Transparent Note on Google Keep Account Support */}
           <p className="text-[11px] text-slate-400 leading-relaxed">
-            Note: Google restricts direct Keep API sign-in to Enterprise Workspace admin domains, so CartScout supports clipboard paste, Google Takeout exports (.json / .html), and Keep screenshots for every personal and Workspace Google account.
+            Note: Google restricts direct Keep API sign-in to Enterprise Workspace admin domains, so CartTally supports clipboard paste, Google Takeout exports (.json / .html), and Keep screenshots for every personal and Workspace Google account.
           </p>
         </div>
 

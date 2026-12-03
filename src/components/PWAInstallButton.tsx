@@ -18,7 +18,7 @@ export const PWAInstallButton: React.FC = () => {
         type="button"
         onClick={install}
         className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors cursor-pointer"
-        title={lang === 'es' ? 'Instala CartScout para acceso sin conexión en tienda' : 'Install CartScout for offline in-store access'}
+        title={lang === 'es' ? 'Instala CartTally para acceso sin conexión en tienda' : 'Install CartTally for offline in-store access'}
       >
         <Download className="w-3.5 h-3.5" />
         <span className="hidden sm:inline">{t('installApp')}</span>
@@ -33,7 +33,7 @@ export const PWAInstallButton: React.FC = () => {
           type="button"
           onClick={() => setShowIOSGuide(true)}
           className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors cursor-pointer"
-          title={lang === 'es' ? 'Agregar CartScout a la Pantalla de Inicio' : 'Add CartScout to Home Screen'}
+          title={lang === 'es' ? 'Agregar CartTally a la Pantalla de Inicio' : 'Add CartTally to Home Screen'}
         >
           <Download className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">{t('install')}</span>
@@ -44,7 +44,7 @@ export const PWAInstallButton: React.FC = () => {
             <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 p-5 shadow-xl border border-slate-200 dark:border-slate-800">
               <div className="flex items-center justify-between mb-2">
                 <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  {lang === 'es' ? 'Instalar CartScout en iOS' : 'Install CartScout on iOS'}
+                  {lang === 'es' ? 'Instalar CartTally en iOS' : 'Install CartTally on iOS'}
                 </h3>
                 <button
                   type="button"
@@ -56,8 +56,8 @@ export const PWAInstallButton: React.FC = () => {
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                 {lang === 'es'
-                  ? 'Instala CartScout en tu Pantalla de Inicio para abrirlo al instante dentro de la tienda incluso sin señal:'
-                  : 'Install CartScout to your Home Screen so it loads instantly inside stores even with zero cell signal:'}
+                  ? 'Instala CartTally en tu Pantalla de Inicio para abrirlo al instante dentro de la tienda incluso sin señal:'
+                  : 'Install CartTally to your Home Screen so it loads instantly inside stores even with zero cell signal:'}
               </p>
               <ol className="mt-3 space-y-2 text-xs text-slate-700 dark:text-slate-300 list-decimal pl-4">
                 <li>

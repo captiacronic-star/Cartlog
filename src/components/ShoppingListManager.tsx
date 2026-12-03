@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { GroceryCatalogItem, StoreId, StorePricingEntry } from '../data/groceryData';
 import { toCents, fromCents } from '../utils/unitNormalizer';
+import { safeClipboardWrite } from '../utils/platform';
 
 const ALLOWED_CATEGORIES: ReadonlySet<GroceryCatalogItem['category']> = new Set([
   'Produce',
@@ -402,12 +403,12 @@ export default function ShoppingListManager({
       ...(lines.length > 0 ? lines : ['(Empty list)']),
     ].join('\n');
 
-    try {
-      await navigator.clipboard.writeText(textPayload);
-      showTempStatus(`Copied "${list.name}" checklist to clipboard.`);
-    } catch {
-      showTempStatus(`Prepared "${list.name}" checklist.`);
-    }
+    const copied = await safeClipboardWrite(textPayload);
+    showTempStatus(
+      copied
+        ? `Copied "${list.name}" checklist to clipboard.`
+        : `Prepared "${list.name}" checklist.`
+    );
   };
 
   const handleExportAllListsJson = () => {
@@ -416,7 +417,7 @@ export default function ShoppingListManager({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `cartscout-shopping-lists-${todayIso()}.json`;
+    link.download = `carttally-shopping-lists-${todayIso()}.json`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -486,7 +487,7 @@ export default function ShoppingListManager({
       setShowImportBox(false);
       showTempStatus(`Imported ${validLists.length} shopping list(s).`);
     } catch {
-      showTempStatus('Invalid JSON format. Paste a valid CartScout list export.');
+      showTempStatus('Invalid JSON format. Paste a valid CartTally list export.');
     }
   };
 
@@ -601,7 +602,7 @@ export default function ShoppingListManager({
             rows={4}
             value={importJsonText}
             onChange={(e) => setImportJsonText(e.target.value)}
-            placeholder="Paste exported CartScout shopping list JSON array here..."
+            placeholder="Paste exported CartTally shopping list JSON array here..."
             className="w-full p-3 text-xs font-mono bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
           />
           <div className="flex justify-end">

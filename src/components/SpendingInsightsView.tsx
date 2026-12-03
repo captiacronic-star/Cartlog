@@ -368,8 +368,8 @@ export default function SpendingInsightsView({
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {isEs
-                ? 'Totales reales en caja vs. estimaciones de CartScout'
-                : 'Actual register totals vs. CartScout checkout estimates'}
+                ? 'Totales reales en caja vs. estimaciones de CartTally'
+                : 'Actual register totals vs. CartTally checkout estimates'}
             </p>
           </div>
 

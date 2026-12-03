@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Send, Bot, User, Zap, Cpu, Trash2, WifiOff } from 'lucide-react';
 import { useLanguage, Language } from '../i18n/LanguageContext';
+import { resolveBackendEndpoint } from '../utils/platform';
 
 interface ChatMessage {
   id: string;
@@ -56,9 +57,9 @@ function buildWelcomeText(
   itemCount: number
 ): string {
   if (lang === 'es') {
-    return `¡Hola! Soy tu Asesor de Compras de CartScout para **${regionCity} (CP ${zipCode})**. Veo tu lista activa (${itemCount} artículos) comparando **Food City**, **Food Lion** y **Walmart**.\n\n**AICore en Dispositivo** funciona 100% local sin conexión al instante, o cambia a **Consulta Rápida (gemini-3.1-flash-lite)** cuando tengas internet.`;
+    return `¡Hola! Soy tu Asesor de Compras de CartTally para **${regionCity} (CP ${zipCode})**. Veo tu lista activa (${itemCount} artículos) comparando **Food City**, **Food Lion** y **Walmart**.\n\n**AICore en Dispositivo** funciona 100% local sin conexión al instante, o cambia a **Consulta Rápida (gemini-3.1-flash-lite)** cuando tengas internet.`;
   }
-  return `Hello! I'm your CartScout Grocery Advisor for **${regionCity} (ZIP ${zipCode})**. I can see your live grocery list (${itemCount} items) comparing **Food City**, **Food Lion**, and **Walmart**.\n\n**On-Device AICore** runs 100% locally on your device for instant offline analysis, or switch to **Fast Lookup (gemini-3.1-flash-lite)** when online.`;
+  return `Hello! I'm your CartTally Grocery Advisor for **${regionCity} (ZIP ${zipCode})**. I can see your live grocery list (${itemCount} items) comparing **Food City**, **Food Lion**, and **Walmart**.\n\n**On-Device AICore** runs 100% locally on your device for instant offline analysis, or switch to **Fast Lookup (gemini-3.1-flash-lite)** when online.`;
 }
 
 async function runOnDeviceAiCoreAdvisor(
@@ -70,7 +71,7 @@ async function runOnDeviceAiCoreAdvisor(
 ): Promise<{ text: string; engineLabel: string }> {
   const isEs = lang === 'es';
   const systemPrompt = isEs
-    ? `Eres el Asesor de Compras AICore en Dispositivo de CartScout para ${regionCity} (CP ${zipCode}). Responde siempre en español claro y práctico usando solo los números reales del carrito.
+    ? `Eres el Asesor de Compras AICore en Dispositivo de CartTally para ${regionCity} (CP ${zipCode}). Responde siempre en español claro y práctico usando solo los números reales del carrito.
 Resumen del carrito (${cartSummary.itemCount} artículos):
 - Mejor tienda única: ${cartSummary.bestSingleStore} ($${cartSummary.bestSingleTotal.toFixed(2)})
 - Total dividiendo tiendas: $${cartSummary.splitTotal.toFixed(2)} (Ahorro extra: $${cartSummary.splitSavings.toFixed(2)})
@@ -80,7 +81,7 @@ Resumen del carrito (${cartSummary.itemCount} artículos):
             `${i.name} (x${i.qty}): Food City $${i.foodCityUnit.toFixed(2)}, Food Lion $${i.foodLionUnit.toFixed(2)}, Walmart $${i.walmartUnit.toFixed(2)} [Mejor: ${i.cheapestStore}]`
         )
         .join('; ')}`
-    : `You are CartScout's On-Device AICore Grocery Advisor for ${regionCity} (ZIP ${zipCode}).
+    : `You are CartTally's On-Device AICore Grocery Advisor for ${regionCity} (ZIP ${zipCode}).
 Active cart summary (${cartSummary.itemCount} items):
 - Best Single Store: ${cartSummary.bestSingleStore} ($${cartSummary.bestSingleTotal.toFixed(2)})
 - Split-Store Total: $${cartSummary.splitTotal.toFixed(2)} (Extra Split Savings: $${cartSummary.splitSavings.toFixed(2)})
@@ -478,7 +479,7 @@ export default function ChatbotDrawer({
         return;
       }
 
-      const response = await fetch('/api/chat', {
+      const response = await fetch(resolveBackendEndpoint('/api/chat'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

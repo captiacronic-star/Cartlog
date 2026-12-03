@@ -48,7 +48,7 @@ jobs:
       - name: Upload Windows MSIX Bundle as GitHub Actions Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CartScout-Windows-MSIX
+          name: CartTally-Windows-MSIX
           path: src-tauri/target/msix/*.msixbundle
           if-no-files-found: error
 
@@ -76,7 +76,7 @@ jobs:
           }
           if ([string]::IsNullOrWhiteSpace($tag)) {
             $tag = "v1.0.${{ github.run_number }}"
-            $name = "CartScout Build #${{ github.run_number }}"
+            $name = "CartTally Build #${{ github.run_number }}"
           }
           Write-Host "Attaching Windows MSIX bundle to release: $tag ($name)"
           "tag_name=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append

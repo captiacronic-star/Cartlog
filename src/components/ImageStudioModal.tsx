@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Image as ImageIcon, Download, Sparkles, Loader2 } from 'lucide-react';
+import { isBrowserOnline, resolveBackendEndpoint } from '../utils/platform';
 
 interface ImageStudioModalProps {
   zipCode: string;
@@ -39,11 +40,16 @@ export default function ImageStudioModal({
     e.preventDefault();
     if (!prompt.trim() || isGenerating) return;
 
+    if (!isBrowserOnline()) {
+      setError('Image generation requires an internet connection. All other grocery list and price comparison tools work offline.');
+      return;
+    }
+
     setIsGenerating(true);
     setError(null);
 
     try {
-      const response = await fetch('/api/generate-image', {
+      const response = await fetch(resolveBackendEndpoint('/api/generate-image'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -241,7 +247,7 @@ export default function ImageStudioModal({
                   </div>
                   <a
                     href={generatedImage.url}
-                    download={`cartscout-${generatedImage.size.toLowerCase()}-${Date.now()}.png`}
+                    download={`carttally-${generatedImage.size.toLowerCase()}-${Date.now()}.png`}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
                   >
                     <Download className="w-3.5 h-3.5" />

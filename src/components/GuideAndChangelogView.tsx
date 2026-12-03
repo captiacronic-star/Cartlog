@@ -78,7 +78,7 @@ const CHANGELOG_RELEASES: ChangelogRelease[] = [
     category: 'Mobile & UX',
     headline: 'Full Spanish Language Support (EN / ES) — UI, Voice Add & Bilingual AI Advisor',
     summary:
-      'Added instant English / Español switching across CartScout with automatic browser-language detection, local persistence, Spanish voice dictation parsing, and bilingual On-Device AICore & cloud Savings Advisor responses.',
+      'Added instant English / Español switching across CartTally with automatic browser-language detection, local persistence, Spanish voice dictation parsing, and bilingual On-Device AICore & cloud Savings Advisor responses.',
     highlights: [
       'Instant EN / ES Switcher: Tap the language toggle in the top header to switch immediately between English and Español—persisted locally with zero page reload.',
       'Spanish Voice-to-List Dictation: Voice Add automatically listens in es-US when Spanish is active and parses Spanish spoken numbers (uno–doce), units (galones, libras, onzas, litros, docenas, cajas, bolsas), conjunctions (y, también, más), and grocery categories.',
@@ -224,7 +224,7 @@ const CHANGELOG_RELEASES: ChangelogRelease[] = [
     highlights: [
       'Shopping List Manager: Save, load, merge, duplicate, rename, and export/import multiple named shopping lists (e.g., Weekly Family Staples, Monthly Stock-Up, Holiday Meal).',
       'Per-List Target Budgets: Each saved shopping list stores its own target dollar budget and automatically updates your active budget guardrail when loaded.',
-      'Interactive How to Use Guide: Step-by-step operational guide with 1-click shortcut buttons to jump straight to any tool in CartScout.',
+      'Interactive How to Use Guide: Step-by-step operational guide with 1-click shortcut buttons to jump straight to any tool in CartTally.',
       'Version Changelog: Searchable and filterable log of all pricing, normalizer, scanner, and list management updates.',
     ],
   },
@@ -238,7 +238,7 @@ const CHANGELOG_RELEASES: ChangelogRelease[] = [
     highlights: [
       'Custom & Preset Budget Caps: Set any dollar limit or pick $25, $35, $50, $75, $100, or $150 presets with a live utilization meter.',
       'Strategy-Aware Monitoring: Tracks either your Best Overall 1-Store total or your Go Individually Split-Store total including local food tax and optional fuel.',
-      'Actionable Over-Budget Remedies: When your list exceeds your budget, CartScout calculates 1-click ways to drop back under budget (switching to Split-Store, enabling Store Brands, turning on Loyalty Deals, or trimming your highest-cost items).',
+      'Actionable Over-Budget Remedies: When your list exceeds your budget, CartTally calculates 1-click ways to drop back under budget (switching to Split-Store, enabling Store Brands, turning on Loyalty Deals, or trimming your highest-cost items).',
     ],
   },
   {
@@ -327,7 +327,7 @@ export default function GuideAndChangelogView({
       title: 'Set Your ZIP Code, Store Lineup & Distance Map',
       subtitle: 'Localized branches, food tax & driving distance',
       summary:
-        'CartScout calculates exact subtotal, local food tax, and optional round-trip driving fuel for your specific 5-digit US ZIP code.',
+        'CartTally calculates exact subtotal, local food tax, and optional round-trip driving fuel for your specific 5-digit US ZIP code.',
       bullets: [
         'On mobile, tap "ZIP & Stores" at the top to expand location controls without crowding your list; on desktop, enter any 5-digit ZIP directly in the control bar.',
         'Open "+ Store Manager" to toggle which stores are compared or 1-click add ALDI, Kroger, Publix, Target, Costco, or any custom local market.',
@@ -396,7 +396,7 @@ export default function GuideAndChangelogView({
       title: 'Import Grocery Checklists from Google Keep',
       subtitle: 'Clipboard paste, Keep Takeout .json/.html & screenshots',
       summary:
-        'Bring your existing Google Keep grocery checklists straight into CartScout without retyping a single item.',
+        'Bring your existing Google Keep grocery checklists straight into CartTally without retyping a single item.',
       bullets: [
         'Tap "Import Keep Note" in the Quick Add bar or "Import from Keep" inside Shopping List Manager.',
         'Paste directly from Google Keep (auto-skips already checked-off items), upload Google Takeout Keep .json/.html files, or upload a screenshot of your Keep checklist.',
@@ -420,7 +420,7 @@ export default function GuideAndChangelogView({
         'Switch between "1-Store Trip" for single-stop convenience and "Split-Store" for maximum item-by-item savings.',
       bullets: [
         'Set your maximum trip budget in the Budget Guardrail banner (or tap presets like $35, $50, $75, or $100) to watch live utilization.',
-        'When your active strategy exceeds your budget cap, CartScout offers 1-tap remedies such as switching to Split-Store, enabling Store Brands, or trimming top-spend items.',
+        'When your active strategy exceeds your budget cap, CartTally offers 1-tap remedies such as switching to Split-Store, enabling Store Brands, or trimming top-spend items.',
         'Use the 3-button filter bar (Loyalty, Store Brands, Fuel) right below the strategy switch to test how each factor changes your net total.',
       ],
       actionLabel: 'Open Budget & Strategy View',
@@ -484,7 +484,7 @@ export default function GuideAndChangelogView({
         'Scan any grocery UPC barcode in the aisle to match exact brand and package sizes, record the shelf price, and recognize it instantly on future trips.',
       bullets: [
         'Tap the Barcode icon in the header or inside Quick Add to scan live with your camera or type a UPC number manually.',
-        'CartScout checks your saved UPC pricebook first, then looks up product details via Open Food Facts with an AI vision fallback.',
+        'CartTally checks your saved UPC pricebook first, then looks up product details via Open Food Facts with an AI vision fallback.',
         'Save the exact store price straight into your cart and personal pricebook so future comparisons stay accurate.',
       ],
       actionLabel: 'Go to List & Barcode Scanner',
@@ -540,11 +540,11 @@ export default function GuideAndChangelogView({
       title: 'Sync Across Devices, Shop Together & Install Offline',
       subtitle: 'Verified-email cloud vault, 8-char room codes & JSON backup',
       summary:
-        'Keep your pricebook backed up in the cloud, check off a live shared cart with family members, or install CartScout to your home screen for offline aisle access.',
+        'Keep your pricebook backed up in the cloud, check off a live shared cart with family members, or install CartTally to your home screen for offline aisle access.',
       bullets: [
         'Tap the Cloud icon in the header to sign in with Google, back up or restore your private vault, or download/restore a full local .json backup file anytime.',
         'Create a Live Household Room to share an 8-character invite code with family—items checked off in Shop Mode sync in real time, and room owners can Rotate Code or Delete Room anytime.',
-        'Tap "Install" in the header (when supported by your browser) to add CartScout as an installable offline-ready app with cached assets.',
+        'Tap "Install" in the header (when supported by your browser) to add CartTally as an installable offline-ready app with cached assets.',
       ],
       actionLabel: 'Return to Header Cloud Controls',
       onAction: () => onOpenSection('comparator'),
@@ -573,7 +573,7 @@ export default function GuideAndChangelogView({
       bullets: [
         'In Shop Mode, tap "Aisle Order" to move categories up or down per store (saved automatically for Food City, Food Lion, Walmart, or custom stores).',
         'Tap "Scale" on produce or meat to enter exact scale weight (e.g. 2.42 lb × $2.99/lb), and tap "Out of Stock" to move unavailable items into the Next-Trip tray.',
-        'At the register, tap "Complete Trip" to record what you actually paid vs. CartScout\'s estimate and clear checked items while keeping Out-of-Stock items saved.',
+        'At the register, tap "Complete Trip" to record what you actually paid vs. CartTally\'s estimate and clear checked items while keeping Out-of-Stock items saved.',
       ],
       actionLabel: 'Go to List & Shop Mode',
       onAction: () => onOpenSection('comparator'),
@@ -599,7 +599,7 @@ export default function GuideAndChangelogView({
       title: 'Scan Loyalty Barcodes at Checkout, Dark Mode & Instant Undo',
       subtitle: 'Local Code-128 rewards cards & accidental-delete protection',
       summary:
-        'Scan rewards cards straight from CartScout without switching apps, switch to battery-friendly Dark Mode, and undo accidental deletions in one tap.',
+        'Scan rewards cards straight from CartTally without switching apps, switch to battery-friendly Dark Mode, and undo accidental deletions in one tap.',
       bullets: [
         'Tap the Cards / Wallet icon in the header or Shop Mode to store your Food City ValuCard, Food Lion MVP, Kroger Plus, or custom rewards numbers as crisp, high-contrast scannable barcodes.',
         'Tap the Moon / Sun icon in the header to toggle Light and Dark Mode (barcode scan cards always stay bright white for optical checkout scanners).',
@@ -624,8 +624,8 @@ export default function GuideAndChangelogView({
           : 'Bilingual UI, Spanish voice dictation & Spanish AICore / cloud advisor',
       summary:
         lang === 'es'
-          ? 'CartScout detecta el idioma de tu navegador y te permite alternar entre Español e Inglés desde el botón EN/ES en la barra superior.'
-          : 'CartScout auto-detects your browser language and lets you switch anytime via the EN/ES button in the top header.',
+          ? 'CartTally detecta el idioma de tu navegador y te permite alternar entre Español e Inglés desde el botón EN/ES en la barra superior.'
+          : 'CartTally auto-detects your browser language and lets you switch anytime via the EN/ES button in the top header.',
       bullets:
         lang === 'es'
           ? [
@@ -703,8 +703,8 @@ export default function GuideAndChangelogView({
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-400 max-w-2xl leading-relaxed">
             {lang === 'es'
-              ? 'Guía paso a paso para precios en línea, dictado por voz en español, Modo Tienda, gastos e inflación, tarjetas de lealtad, modo oscuro, AICore sin conexión y cada versión de CartScout.'
-              : 'Step-by-step walkthrough for Spanish/English mode, live online pricing, Voice Add, collapsible sections, In-Store Shop Mode, Spending & Inflation Insights, Loyalty Barcodes, Dark Mode, On-Device AICore, Cloud Sync, and every CartScout release.'}
+              ? 'Guía paso a paso para precios en línea, dictado por voz en español, Modo Tienda, gastos e inflación, tarjetas de lealtad, modo oscuro, AICore sin conexión y cada versión de CartTally.'
+              : 'Step-by-step walkthrough for Spanish/English mode, live online pricing, Voice Add, collapsible sections, In-Store Shop Mode, Spending & Inflation Insights, Loyalty Barcodes, Dark Mode, On-Device AICore, Cloud Sync, and every CartTally release.'}
           </p>
         </div>
 

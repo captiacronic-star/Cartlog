@@ -328,7 +328,7 @@ app.post('/api/chat', async (req, res) => {
     const safeCartSummary = cartSummary ? JSON.stringify(cartSummary).slice(0, 12000) : 'None provided';
     const replyInSpanish = language === 'es';
 
-    const systemInstruction = `You are the CartScout Grocery Savings & Meal Strategist, an expert retail pricing analyst specializing in Food City, Food Lion, and Walmart stores across the United States.
+    const systemInstruction = `You are the CartTally Grocery Savings & Meal Strategist, an expert retail pricing analyst specializing in Food City, Food Lion, and Walmart stores across the United States.
 Current shopper context:
 - Active ZIP Code: ${safeZip}
 - Active Grocery List & Pricing Summary: ${safeCartSummary}
@@ -922,7 +922,7 @@ app.post('/api/lookup-stores-by-zip', async (req, res) => {
         nomUrl.searchParams.set('q', `${cleanStreet}, ${zipCity}, ${zipState} ${cleanZip}`);
 
         const nomRes = await fetch(nomUrl.toString(), {
-          headers: { 'User-Agent': 'CartScout-GroceryOptimizer/3.2' },
+          headers: { 'User-Agent': 'CartTally-GroceryOptimizer/3.2' },
           signal: AbortSignal.timeout(4500),
         });
         if (nomRes.ok) {
@@ -1593,7 +1593,7 @@ app.post('/api/scan-barcode', async (req, res) => {
           `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,brands,quantity,categories_tags_en`,
           {
             signal: controller.signal,
-            headers: { 'User-Agent': 'CartScoutGroceryOptimizer/3.3 (contact: support@cartscout.local)' },
+            headers: { 'User-Agent': 'CartTallyGroceryOptimizer/3.3 (contact: support@carttally.local)' },
           }
         );
         if (!resp.ok) return null;
@@ -2015,7 +2015,7 @@ export class ErrorOverlay {}
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`CartScout server running on http://localhost:${PORT}`);
+    console.log(`CartTally server running on http://localhost:${PORT}`);
   });
 }
 
