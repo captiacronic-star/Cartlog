@@ -15,7 +15,7 @@
 
   <Properties>
     <DisplayName>{{DISPLAY_NAME}}</DisplayName>
-    <PublisherDisplayName>{{PUBLISHER_DISPLAY_NAME}}</PublisherDisplayName>
+<PublisherDisplayName>Anthony Martin 1979</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 
