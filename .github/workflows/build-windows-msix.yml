@@ -42,6 +42,18 @@ jobs:
             npm install --legacy-peer-deps
           }
 
+      - name: Stamp MSIX Package Version
+        shell: pwsh
+        run: |
+          $msixVer = "1.1.${{ github.run_number }}"
+          Write-Host "Stamping MSIX version to $msixVer (4-part Store version: $msixVer.0)"
+          $tauriConf = Get-Content "src-tauri/tauri.conf.json" -Raw
+          $tauriConf = $tauriConf -replace '"version":\s*"[^"]+"', "`"version`": `"$msixVer`""
+          Set-Content "src-tauri/tauri.conf.json" $tauriConf -NoNewline
+          $cargoToml = Get-Content "src-tauri/Cargo.toml" -Raw
+          $cargoToml = [regex]::Replace($cargoToml, '(?m)^version\s*=\s*"[^"]+"', "version = `"$msixVer`"")
+          Set-Content "src-tauri/Cargo.toml" $cargoToml -NoNewline
+
       - name: Build Windows Store MSIX Bundle
         run: npm run tauri:windows:build -- --runner npm
 
@@ -75,7 +87,7 @@ jobs:
             Write-Host "Could not query existing releases; creating a release tag for this run."
           }
           if ([string]::IsNullOrWhiteSpace($tag)) {
-            $tag = "v1.0.${{ github.run_number }}"
+            $tag = "v1.1.${{ github.run_number }}"
             $name = "CartTally Build #${{ github.run_number }}"
           }
           Write-Host "Attaching Windows MSIX bundle to release: $tag ($name)"
