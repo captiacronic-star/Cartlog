@@ -9218,10 +9218,10 @@ export default function App() {
                 </div>
               </CollapsibleSection>
 
-              {/* Minimal Adsterra Sidebar Slot (Compact Native Placeholder) */}
+              {/* Live Adsterra 300x250 Sidebar Slot */}
               <AdsterraSlot
-                slotId="carttally-sidebar-native"
-                variant="native-compact"
+                slotId="carttally-sidebar-300x250"
+                variant="banner-300x250"
                 isOfflineMode={dataMode === 'offline'}
               />
             </aside>
@@ -9766,14 +9766,20 @@ export default function App() {
           />
         )}
 
-        {/* Minimal Adsterra Footer Banner Slot (Hidden when unconfigured/offline or in Shop Mode) */}
+        {/* Live Adsterra Native Container & 320x50 Footer Banner Slots (Hidden in Shop Mode or Offline) */}
         {!inStoreShopMode && (
-          <AdsterraSlot
-            slotId="carttally-footer-banner"
-            variant="leaderboard"
-            isOfflineMode={dataMode === 'offline'}
-            className="pt-2"
-          />
+          <div className="pt-2 space-y-3">
+            <AdsterraSlot
+              slotId="carttally-footer-native"
+              variant="native-container"
+              isOfflineMode={dataMode === 'offline'}
+            />
+            <AdsterraSlot
+              slotId="carttally-footer-320x50"
+              variant="banner-320x50"
+              isOfflineMode={dataMode === 'offline'}
+            />
+          </div>
         )}
       </main>
 
