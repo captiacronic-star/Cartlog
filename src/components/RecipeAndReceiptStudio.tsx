@@ -119,124 +119,7 @@ interface RecipeAndReceiptStudioProps {
 const STORAGE_KEY_RECIPES = 'cartscout_saved_recipes_v1';
 const STORAGE_KEY_RECEIPTS = 'cartscout_user_receipts_v2';
 
-const DEFAULT_SAVED_RECIPES: SavedRecipe[] = [
-  {
-    id: 'recipe-skillet-chicken',
-    title: 'Appalachian Herb Skillet Chicken & Cheddar Rice',
-    servings: 4,
-    prepTime: '25 mins',
-    notes: 'One-pan weeknight dinner using everyday staples.',
-    createdAt: '2026-11-10',
-    ingredients: [
-      {
-        name: 'Boneless Skinless Chicken Breast',
-        quantity: 1,
-        unit: '2.5 lb Pack',
-        category: 'Meat & Seafood',
-        notes: 'Cubed bite-size',
-      },
-      {
-        name: 'Shredded Sharp Cheddar Cheese',
-        quantity: 1,
-        unit: '8 oz Bag',
-        category: 'Dairy & Eggs',
-        notes: 'Melted on top',
-      },
-      {
-        name: 'Salted Sweet Cream Butter',
-        quantity: 1,
-        unit: '1 lb (4 Sticks)',
-        category: 'Dairy & Eggs',
-        notes: '2 tbsp for skillet sear',
-      },
-      {
-        name: 'Whole Milk (Vitamin D)',
-        quantity: 1,
-        unit: '1 Gallon',
-        category: 'Dairy & Eggs',
-        notes: '1 cup for creamy rice sauce',
-      },
-    ],
-  },
-  {
-    id: 'recipe-family-spaghetti',
-    title: 'Classic Family Beef Marinara Spaghetti',
-    servings: 6,
-    prepTime: '30 mins',
-    notes: 'Hearty pasta night with browned 80/20 ground beef and toasted garlic bread.',
-    createdAt: '2026-11-09',
-    ingredients: [
-      {
-        name: '80/20 Ground Chuck Beef',
-        quantity: 1,
-        unit: '1 lb Chub',
-        category: 'Meat & Seafood',
-        notes: '1 lb browned',
-      },
-      {
-        name: 'Enriched Spaghetti Pasta',
-        quantity: 2,
-        unit: '16 oz Box',
-        category: 'Pantry',
-        notes: '2 boxes for 6 generous servings',
-      },
-      {
-        name: 'Traditional Tomato Basil Pasta Sauce',
-        quantity: 2,
-        unit: '24 oz Jar',
-        category: 'Pantry',
-        notes: 'Simmered with ground chuck',
-      },
-      {
-        name: 'Honey Wheat Sandwich Bread',
-        quantity: 1,
-        unit: '20 oz Loaf',
-        category: 'Bakery',
-        notes: 'For quick skillet garlic toast',
-      },
-    ],
-  },
-  {
-    id: 'recipe-weekend-breakfast',
-    title: 'Country Farmhouse Egg & Berry Breakfast Spread',
-    servings: 4,
-    prepTime: '20 mins',
-    notes: 'Scrambled grade-A eggs, buttered wheat toast, and fresh fruit bowl.',
-    createdAt: '2026-11-08',
-    ingredients: [
-      {
-        name: 'Grade A Large White Eggs',
-        quantity: 1,
-        unit: '12 ct Carton',
-        category: 'Dairy & Eggs',
-      },
-      {
-        name: 'Fresh Red Strawberries',
-        quantity: 1,
-        unit: '1 lb Clamshell',
-        category: 'Produce',
-      },
-      {
-        name: 'Fresh Yellow Bananas',
-        quantity: 1,
-        unit: 'Per Bunch (~2.5 lb)',
-        category: 'Produce',
-      },
-      {
-        name: 'Honey Wheat Sandwich Bread',
-        quantity: 1,
-        unit: '20 oz Loaf',
-        category: 'Bakery',
-      },
-      {
-        name: 'Medium Roast Ground Arabica Coffee',
-        quantity: 1,
-        unit: '12 oz Bag',
-        category: 'Beverages',
-      },
-    ],
-  },
-];
+const DEFAULT_SAVED_RECIPES: SavedRecipe[] = [];
 
 const DEFAULT_SAVED_RECEIPTS: SavedReceiptRecord[] = [];
 
@@ -263,7 +146,7 @@ export default function RecipeAndReceiptStudio({
       const saved = localStorage.getItem(STORAGE_KEY_RECIPES);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       }
     } catch {
       // ignore storage error
@@ -333,9 +216,7 @@ export default function RecipeAndReceiptStudio({
 
   // Recipe Text / Manual Creator State
   const [showRecipeTextForm, setShowRecipeTextForm] = useState<boolean>(false);
-  const [rawRecipeInput, setRawRecipeInput] = useState<string>(
-    'Smoky Sheet-Pan Fajita Bowls\n2 lbs Boneless Skinless Chicken Breast\n2 Bell Peppers\n1 Yellow Onion\n8 oz Shredded Sharp Cheddar Cheese\n16 oz Long Grain White Rice'
-  );
+  const [rawRecipeInput, setRawRecipeInput] = useState<string>('');
 
   // Add Single Ingredient to Existing Recipe State
   const [addingIngToRecipeId, setAddingIngToRecipeId] = useState<string | null>(null);
@@ -350,9 +231,7 @@ export default function RecipeAndReceiptStudio({
   );
   const [autoAddReceiptItemsToCart, setAutoAddReceiptItemsToCart] = useState<boolean>(false);
   const [showReceiptTextForm, setShowReceiptTextForm] = useState<boolean>(false);
-  const [rawReceiptInput, setRawReceiptInput] = useState<string>(
-    'Whole Milk 1 Gallon 3.08\nGrade A Large Eggs 12ct 2.78\n80/20 Ground Chuck Beef 5.38\nHoney Wheat Bread 2.48\nFresh Bananas 1.38'
-  );
+  const [rawReceiptInput, setRawReceiptInput] = useState<string>('');
 
   // Quick Manual Single Price Tracker Form
   const [manualTrackName, setManualTrackName] = useState<string>('');
@@ -1510,6 +1389,14 @@ export default function RecipeAndReceiptStudio({
           </div>
 
           {/* Saved Recipe Cards Grid */}
+          {recipes.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
+              <p className="text-sm font-semibold text-slate-800">No saved recipes yet</p>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Scan a recipe card with your camera, upload a recipe photo, or click &quot;Paste / Type Recipe&quot; above to add your own meals and price ingredients across stores.
+              </p>
+            </div>
+          ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {recipes.map((recipe) => {
               // Compute total cost of this recipe at each active store strictly in integer cents
@@ -1772,6 +1659,7 @@ export default function RecipeAndReceiptStudio({
               );
             })}
           </div>
+          )}
         </div>
       )}
 
@@ -1894,6 +1782,7 @@ export default function RecipeAndReceiptStudio({
                   rows={5}
                   value={rawReceiptInput}
                   onChange={(e) => setRawReceiptInput(e.target.value)}
+                  placeholder="Paste receipt items and prices (one per line)&#10;e.g. Whole Milk 1 Gallon 3.08"
                   className="w-full p-3 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
                 />
                 <div className="flex justify-end gap-2">

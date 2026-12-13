@@ -154,24 +154,7 @@ const STORAGE_KEY_SAVED_LISTS = 'cartscout_saved_shopping_lists_v2';
 const LEGACY_STORAGE_KEY_SAVED_LISTS = 'cartscout_saved_shopping_lists_v1';
 const STORAGE_KEY_ACTIVE_LIST_ID = 'cartscout_active_list_id_v1';
 
-const DEFAULT_SAVED_LISTS: SavedShoppingList[] = [
-  {
-    id: 'list-weekly-essentials',
-    name: 'Weekly Family Staples',
-    categoryLabel: 'Weekly Routine',
-    targetBudget: 35,
-    updatedAt: '2026-11-10',
-    items: [],
-  },
-  {
-    id: 'list-pantry-stockup',
-    name: 'Monthly Pantry & Bulk Restock',
-    categoryLabel: 'Stock-Up Run',
-    targetBudget: 75,
-    updatedAt: '2026-11-08',
-    items: [],
-  },
-];
+const DEFAULT_SAVED_LISTS: SavedShoppingList[] = [];
 
 export default function ShoppingListManager({
   cart,
@@ -190,26 +173,24 @@ export default function ShoppingListManager({
       const raw = localStorage.getItem(STORAGE_KEY_SAVED_LISTS);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           return parsed;
         }
       }
     } catch {
       // ignore storage errors
     }
-    return DEFAULT_SAVED_LISTS.map((list, idx) =>
-      idx === 0 && cart.length > 0 ? { ...list, items: cart } : list
-    );
+    return DEFAULT_SAVED_LISTS;
   });
 
   const [activeListId, setActiveListId] = useState<string>(() => {
-    return localStorage.getItem(STORAGE_KEY_ACTIVE_LIST_ID) || 'list-weekly-essentials';
+    return localStorage.getItem(STORAGE_KEY_ACTIVE_LIST_ID) || '';
   });
 
   const [newListName, setNewListName] = useState<string>('');
   const [newListCategory, setNewListCategory] = useState<string>('Weekly Routine');
   const [newListBudget, setNewListBudget] = useState<string>(
-    maxBudget !== null ? String(maxBudget) : '50'
+    maxBudget !== null ? String(maxBudget) : ''
   );
   const [seedFromCurrentCart, setSeedFromCurrentCart] = useState<boolean>(true);
 

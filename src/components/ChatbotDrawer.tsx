@@ -1,7 +1,34 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Send, Bot, User, Zap, Cpu, Trash2, WifiOff } from 'lucide-react';
+import {
+  Send,
+  Bot,
+  User,
+  Zap,
+  Cpu,
+  Trash2,
+  WifiOff,
+  Download,
+  CheckCircle2,
+  Loader2,
+  X,
+  HardDrive,
+} from 'lucide-react';
 import { useLanguage, Language } from '../i18n/LanguageContext';
 import { resolveBackendEndpoint } from '../utils/platform';
+import {
+  NativeAiCoreStatus,
+  InstalledOfflineAiInfo,
+  OfflineAiDownloadProgress,
+  OFFLINE_AI_MODEL_NAME,
+  OFFLINE_AI_MODEL_SIZE_LABEL,
+  detectNativeAiCore,
+  getInstalledOfflineAiInfo,
+  downloadOfflineAiModel,
+  cancelOfflineAiDownload,
+  generateWithDownloadedOfflineAi,
+  deleteOfflineAiModel,
+  formatBytesCompact,
+} from '../utils/localOfflineAi';
 
 interface ChatMessage {
   id: string;
@@ -117,7 +144,20 @@ Answer concisely using only the shopper's real numbers above.`;
     // Fall back seamlessly to local deterministic AICore cart engine
   }
 
-  // 2. Deterministic On-Device AICore Local Cart Engine (100% offline, instant EN/ES response)
+  // 2. Try Optional Downloaded Offline AI Model (for devices without native hardware AI Core)
+  try {
+    const localLlmReply = await generateWithDownloadedOfflineAi(systemPrompt, query);
+    if (localLlmReply && localLlmReply.text.length > 0) {
+      return {
+        text: localLlmReply.text,
+        engineLabel: `offline-ai (${OFFLINE_AI_MODEL_NAME} · ${localLlmReply.backend})`,
+      };
+    }
+  } catch {
+    // Fall back seamlessly to local deterministic AICore cart engine
+  }
+
+  // 3. Deterministic On-Device AICore Local Cart Engine (100% offline, 0 MB download, instant EN/ES response)
   const q = query.toLowerCase();
   const items = cartSummary.items || [];
 
@@ -400,11 +440,88 @@ export default function ChatbotDrawer({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const threadContainerRef = useRef<HTMLDivElement>(null);
 
+  // Native AI Core Detection & Optional Offline AI Model Download State
+  const [nativeAiCoreStatus, setNativeAiCoreStatus] = useState<NativeAiCoreStatus>('checking');
+  const [installedOfflineAi, setInstalledOfflineAi] = useState<InstalledOfflineAiInfo | null>(() =>
+    getInstalledOfflineAiInfo()
+  );
+  const [isDownloadingModel, setIsDownloadingModel] = useState<boolean>(false);
+  const [downloadProgress, setDownloadProgress] = useState<OfflineAiDownloadProgress | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [isDeletingModel, setIsDeletingModel] = useState<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    detectNativeAiCore().then((status) => {
+      if (active) setNativeAiCoreStatus(status);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleDownloadOfflineModel = async () => {
+    if (isDownloadingModel) return;
+    setDownloadError(null);
+    setIsDownloadingModel(true);
+    setDownloadProgress({
+      percent: 1,
+      loadedBytes: 0,
+      totalBytes: 0,
+      statusText: lang === 'es' ? 'Preparando descarga...' : 'Preparing download...',
+    });
+
+    try {
+      const info = await downloadOfflineAiModel((prog) => {
+        setDownloadProgress(prog);
+      });
+      setInstalledOfflineAi(info);
+      setDownloadProgress(null);
+    } catch (err: any) {
+      const msg = err?.message || (lang === 'es' ? 'Error al descargar el modelo.' : 'Model download failed.');
+      if (msg !== 'Download cancelled.') {
+        setDownloadError(msg);
+      }
+      setDownloadProgress(null);
+    } finally {
+      setIsDownloadingModel(false);
+    }
+  };
+
+  const handleCancelDownload = () => {
+    cancelOfflineAiDownload();
+    setIsDownloadingModel(false);
+    setDownloadProgress(null);
+  };
+
+  const handleDeleteOfflineModel = async () => {
+    if (isDeletingModel) return;
+    setIsDeletingModel(true);
+    setDownloadError(null);
+    try {
+      await deleteOfflineAiModel();
+      setInstalledOfflineAi(null);
+    } finally {
+      setIsDeletingModel(false);
+    }
+  };
+
   useEffect(() => {
     if (threadContainerRef.current) {
       threadContainerRef.current.scrollTop = threadContainerRef.current.scrollHeight;
     }
   }, [messages, isLoading]);
+
+  const onDeviceTierBadge =
+    nativeAiCoreStatus === 'available'
+      ? lang === 'es'
+        ? 'aicore-nano · hardware'
+        : 'aicore-nano · hardware'
+      : installedOfflineAi
+      ? `offline-ai · ${installedOfflineAi.backend}`
+      : lang === 'es'
+      ? 'motor local · sin conexión'
+      : 'local engine · offline';
 
   const modelOptions: Array<{
     id: ModelTier;
@@ -416,7 +533,7 @@ export default function ChatbotDrawer({
     {
       id: 'on-device-aicore',
       label: t('onDeviceLabel'),
-      tierBadge: lang === 'es' ? 'aicore-nano · local' : 'aicore-nano · offline',
+      tierBadge: onDeviceTierBadge,
       description: t('onDeviceDesc'),
       icon: Cpu,
     },
@@ -650,6 +767,138 @@ export default function ChatbotDrawer({
             );
           })}
         </div>
+
+        {/* Optional Offline AI Model Manager for Devices Without Native Hardware AI Core */}
+        {nativeAiCoreStatus === 'available' ? (
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 text-[11px] text-emerald-900 dark:text-emerald-200">
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>
+                {lang === 'es'
+                  ? 'AI Core integrado detectado en este dispositivo — sin descargas necesarias.'
+                  : 'Native Hardware AI Core detected on this device — no extra download needed.'}
+              </span>
+            </span>
+          </div>
+        ) : nativeAiCoreStatus !== 'checking' ? (
+          <div className="px-3 py-2.5 rounded-lg bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0 flex items-start gap-2">
+                <HardDrive className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-1.5">
+                    <span>
+                      {installedOfflineAi
+                        ? lang === 'es'
+                          ? 'IA Sin Conexión Instalada'
+                          : 'Offline AI Pack Installed'
+                        : lang === 'es'
+                        ? 'Sin AI Core Nativo · Descarga Opcional de IA Local'
+                        : 'No Native AI Core Detected · Optional Offline AI Pack'}
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                      {installedOfflineAi
+                        ? `${installedOfflineAi.modelName} · ${installedOfflineAi.backend.toUpperCase()}`
+                        : OFFLINE_AI_MODEL_SIZE_LABEL}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {installedOfflineAi
+                      ? lang === 'es'
+                        ? 'Almacenado localmente en caché del dispositivo para chat 100% sin conexión. Puedes eliminarlo en cualquier momento.'
+                        : 'Cached locally on your device for 100% offline AI answers. Remove anytime to free storage.'
+                      : lang === 'es'
+                      ? 'Descarga única opcional para ejecutar IA local sin internet. El motor de cálculo del carrito ya funciona sin descargar nada.'
+                      : 'Optional 1-time download to run a local AI model offline. Built-in cart math works instantly with zero download.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isDownloadingModel ? (
+                  <button
+                    type="button"
+                    onClick={handleCancelDownload}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>{t('cancel')}</span>
+                  </button>
+                ) : installedOfflineAi ? (
+                  <button
+                    type="button"
+                    disabled={isDeletingModel}
+                    onClick={() => void handleDeleteOfflineModel()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-950 border border-red-200 dark:border-red-900 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isDeletingModel ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{lang === 'es' ? 'Eliminar Modelo' : 'Remove Model'}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isOfflineMode}
+                    title={
+                      isOfflineMode
+                        ? lang === 'es'
+                          ? 'Conéctate a internet una sola vez para descargar el modelo.'
+                          : 'Connect to the internet once to download the offline model.'
+                        : undefined
+                    }
+                    onClick={() => void handleDownloadOfflineModel()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>
+                      {isOfflineMode
+                        ? lang === 'es'
+                          ? 'Requiere red una vez'
+                          : 'Online required once'
+                        : lang === 'es'
+                        ? `Descargar IA (${OFFLINE_AI_MODEL_SIZE_LABEL})`
+                        : `Download Offline AI (${OFFLINE_AI_MODEL_SIZE_LABEL})`}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {isDownloadingModel && downloadProgress && (
+              <div className="space-y-1 pt-1">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                  <span className="truncate flex items-center gap-1.5">
+                    <Loader2 className="w-3 h-3 animate-spin text-emerald-600 shrink-0" />
+                    <span className="truncate">{downloadProgress.statusText}</span>
+                  </span>
+                  <span className="font-mono font-semibold shrink-0">
+                    {downloadProgress.percent}%
+                    {downloadProgress.totalBytes > 0
+                      ? ` · ${formatBytesCompact(downloadProgress.loadedBytes)} / ${formatBytesCompact(
+                          downloadProgress.totalBytes
+                        )}`
+                      : ''}
+                  </span>
+                </div>
+                <progress
+                  value={downloadProgress.percent}
+                  max={100}
+                  aria-label="Offline AI download progress"
+                  className="w-full h-2 rounded-full overflow-hidden accent-emerald-600"
+                />
+              </div>
+            )}
+
+            {downloadError && (
+              <div className="text-[11px] text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-md px-2.5 py-1.5">
+                {downloadError}
+              </div>
+            )}
+          </div>
+        ) : null}
       </div>
 
       {/* Generous Scrollable Chat Output Area */}

@@ -126,9 +126,9 @@ export default function CloudSyncDrawer({
   });
   const [syncEmailInput, setSyncEmailInput] = useState<string>(() => {
     try {
-      return localStorage.getItem(STORAGE_KEY_DIRECT_CLOUD_EMAIL) || 'captiacronic@gmail.com';
+      return localStorage.getItem(STORAGE_KEY_DIRECT_CLOUD_EMAIL) || '';
     } catch {
-      return 'captiacronic@gmail.com';
+      return '';
     }
   });
 
@@ -347,10 +347,16 @@ export default function CloudSyncDrawer({
   };
 
   const activateDirectCloudSession = (rawEmail?: string) => {
-    const candidate = (rawEmail || syncEmailInput || 'captiacronic@gmail.com')
-      .trim()
-      .toLowerCase();
-    const validEmail = candidate.length >= 3 ? candidate : 'captiacronic@gmail.com';
+    const candidate = (rawEmail || syncEmailInput || '').trim().toLowerCase();
+    if (!candidate || candidate.length < 5 || !candidate.includes('@')) {
+      setErrorMessage(
+        lang === 'es'
+          ? 'Ingresa tu dirección de correo electrónico antes de iniciar sesión en Cloud Sync.'
+          : 'Enter your email address above before signing in to Cloud Sync.'
+      );
+      return;
+    }
+    const validEmail = candidate;
     try {
       localStorage.setItem(STORAGE_KEY_DIRECT_CLOUD_EMAIL, validEmail);
     } catch {

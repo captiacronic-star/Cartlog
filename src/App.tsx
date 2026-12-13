@@ -623,7 +623,7 @@ export default function App() {
   const [voiceFeedback, setVoiceFeedback] = useState<string | null>(null);
   const speechRecognitionRef = useRef<any>(null);
 
-  // Maximum Trip Budget Guardrail (persisted in localStorage, defaults to $35.00)
+  // Maximum Trip Budget Guardrail (persisted in localStorage, unset until user configures one)
   const [maxBudget, setMaxBudget] = useState<number | null>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_MAX_BUDGET);
@@ -635,7 +635,7 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
-    return 35;
+    return null;
   });
 
   useEffect(() => {
@@ -1004,7 +1004,7 @@ export default function App() {
     promoCouponAmount?: string;
   } | null>(null);
 
-  // Initial Shopping Cart populated strictly from user's verified v3 localStorage or unpriced starter list
+  // Initial Shopping Cart populated strictly from user's verified v3 localStorage (starts empty on fresh install)
   const [cart, setCart] = useState<CartEntry[]>(() => {
     try {
       // Purge legacy v1/v2 keys that contained hardcoded mock prices
@@ -1013,19 +1013,14 @@ export default function App() {
       const savedV3 = localStorage.getItem(STORAGE_KEY_CART);
       if (savedV3) {
         const parsed = JSON.parse(savedV3);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           return parsed;
         }
       }
     } catch {
       // ignore storage errors
     }
-    return GROCERY_CATALOG.filter((item) => item.essentialDefault).map((item) => ({
-      item: { ...item, prices: {} },
-      qty: item.defaultQty || 1,
-      pinnedStore: 'auto',
-      checked: false,
-    }));
+    return [];
   });
 
   const [isRefreshingPrices, setIsRefreshingPrices] = useState<boolean>(false);
@@ -2720,55 +2715,6 @@ export default function App() {
     };
   };
 
-  const loadPresetCart = (presetType: 'essentials' | 'bbq' | 'breakfast') => {
-    const presetIds: Record<typeof presetType, string[]> = {
-      essentials: [
-        'milk-whole-gal',
-        'eggs-large-12ct',
-        'ground-beef-80-20',
-        'chicken-breast-boneless',
-        'bread-honey-wheat',
-        'bananas-fresh',
-        'cheddar-shredded-8oz',
-        'pasta-spaghetti-16oz',
-        'marinara-pasta-sauce',
-      ],
-      bbq: [
-        'ground-beef-80-20',
-        'chicken-breast-boneless',
-        'cheddar-shredded-8oz',
-        'bread-honey-wheat',
-        'strawberries-1lb',
-        'avocados-bag',
-        'sparkling-water-12pk',
-        'paper-towels-6pk',
-      ],
-      breakfast: [
-        'milk-whole-gal',
-        'eggs-large-12ct',
-        'bread-honey-wheat',
-        'bananas-fresh',
-        'strawberries-1lb',
-        'butter-salted-1lb',
-        'cereal-honey-nut-oats',
-        'coffee-arabica-12oz',
-        'peanut-butter-creamy',
-      ],
-    };
-
-    const ids = presetIds[presetType];
-    const nextCart: CartEntry[] = ids
-      .map((id) => catalogItems.find((c) => c.id === id) || GROCERY_CATALOG.find((c) => c.id === id))
-      .filter((item): item is GroceryCatalogItem => Boolean(item))
-      .map((item) => ({
-        item,
-        qty: item.defaultQty || 1,
-        pinnedStore: 'auto',
-        checked: false,
-      }));
-    setCart(nextCart);
-    setEditingItemId(null);
-  };
 
   const setItemStoreOverride = (itemId: string, storeChoice: StoreId | 'auto') => {
     setCart((prev) =>
@@ -6992,30 +6938,15 @@ export default function App() {
                   </form>
                 )}
 
-                {/* Preset List Templates & Bulk List Actions */}
+                {/* Quick List Navigation & Bulk List Actions */}
                 <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-slate-500 mr-1">Load Starter List:</span>
                     <button
                       type="button"
-                      onClick={() => loadPresetCart('essentials')}
-                      className="px-2.5 py-1 font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap"
+                      onClick={() => setActiveSection('catalog')}
+                      className="px-2.5 py-1 font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap cursor-pointer"
                     >
-                      Weekly Staples (9)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => loadPresetCart('bbq')}
-                      className="px-2.5 py-1 font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap"
-                    >
-                      Weekend Cookout (8)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => loadPresetCart('breakfast')}
-                      className="px-2.5 py-1 font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap"
-                    >
-                      Breakfast Bundle (9)
+                      Browse Aisle Catalog
                     </button>
                     <button
                       type="button"
@@ -7351,20 +7282,20 @@ export default function App() {
                       Your grocery list is currently empty.
                     </p>
                     <p className="text-xs text-slate-500 max-w-md mx-auto">
-                      Type an item in the box above, paste a multi-line grocery list, or load our starter staples below.
+                      Type an item in the box above, paste your own grocery list, scan a shelf tag or barcode, or browse the aisle catalog.
                     </p>
-                    <div className="flex items-center justify-center gap-2 pt-2">
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
                       <button
                         type="button"
-                        onClick={() => loadPresetCart('essentials')}
-                        className="px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 transition-colors"
+                        onClick={() => setActiveSection('catalog')}
+                        className="px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 transition-colors cursor-pointer"
                       >
-                        Load Weekly Staples (9 Items)
+                        Browse Aisle Catalog
                       </button>
                       <button
                         type="button"
                         onClick={() => setShowBulkPastePanel(true)}
-                        className="px-4 py-2 text-xs font-semibold text-slate-800 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors"
+                        className="px-4 py-2 text-xs font-semibold text-slate-800 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors cursor-pointer"
                       >
                         Paste My Own List
                       </button>
