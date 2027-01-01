@@ -113,6 +113,7 @@ import {
 import ChatbotDrawer from './components/ChatbotDrawer';
 import ImageStudioModal from './components/ImageStudioModal';
 import RecipeAndReceiptStudio from './components/RecipeAndReceiptStudio';
+import AndroidComingSoonBanner from './components/AndroidComingSoonBanner';
 import CatalogPriceSparkline from './components/CatalogPriceSparkline';
 import WeeklySpecialsAlertCenter from './components/WeeklySpecialsAlertCenter';
 import BudgetGuardrailBanner from './components/BudgetGuardrailBanner';
@@ -9767,6 +9768,9 @@ export default function App() {
       />
 
       <UndoToast toast={undoToast} onDismiss={() => setUndoToast(null)} />
+
+      {/* Coming Soon to Android Graphic Banner */}
+      <AndroidComingSoonBanner />
 
       {/* Quiet Footer */}
       <footer className="bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-4 sm:px-6 lg:px-8 py-5 mt-8 sm:mt-12">
